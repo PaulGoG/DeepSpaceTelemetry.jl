@@ -273,6 +273,16 @@ end
             @test Metrology.discarded_batches(dir) == expected
         end
     end
+    # A scheduled gap inside the span still open at the end, opened 10 min
+    # before it: the batch finalized after 3 min, none over the 3 min of the
+    # gap, and of the 4 min left the batch finalized 1 min before the end.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, t0 + Minute(20), "RECORDER", "gap_start")
+        TelemetryCore.log_tx_event(dir, t0 + Minute(23), "SCHEDULED", "gap_start")
+        TelemetryCore.log_tx_event(dir, t0 + Minute(26), "SCHEDULED", "gap_end")
+        @test Metrology.discarded_batches(dir) == 2
+    end
     # A window that holds a batch lost for good never completes under the
     # realized doctrine. ARCH_1, ARCH_2 and LIVE_3 arrive (LIVE_3's window
     # back to δ = 6 min completes 11 min after its event); ARCH_7 is lost, so
@@ -333,7 +343,9 @@ end
     # [10:00, 10:10). Its look-back window holds discarded data once it
     # starts before 08:00: 10:05 − 13 × 10 min = 07:55. The look-backs up to
     # 2 h are therefore complete, and every longer one never completes,
-    # under either doctrine.
+    # under either doctrine. A second marker at 10:00, the epoch of its
+    # batch, has the window of 2 h start at 08:00, where the discarded span
+    # ends: the span is half-open, and that window is complete too.
     cfg = TelemetryCore.load_config(
         joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
     )
@@ -341,10 +353,16 @@ end
     cfg["telemetry"]["onboard_capacity_days"] = 0.55
     cfg["packet_loss"]["enabled"] = false
     cfg["events"] = Dict{String,Any}(
-        "markers" => Any[Dict{String,Any}(
-            "time" => "2035-01-01T10:05:00",
-            "label" => "after the recorder gap",
-        ),],
+        "markers" => Any[
+            Dict{String,Any}(
+                "time" => "2035-01-01T10:05:00",
+                "label" => "after the recorder gap",
+            ),
+            Dict{String,Any}(
+                "time" => "2035-01-01T10:00:00",
+                "label" => "at a batch epoch",
+            ),
+        ],
     )
     for key in ("session_figures", "state_raster", "generate_mask_timeline")
         cfg["post_processing"][key] = false
@@ -360,10 +378,14 @@ end
     try
         @test first(Metrology.recorder_spans(run_dir)) ==
               (DateTime(2035, 1, 1, 7, 10), DateTime(2035, 1, 1, 8))
-        table = Metrology.marker_latency_table(run_dir; lookback_hours = 4.0)
+        whole = Metrology.marker_latency_table(run_dir; lookback_hours = 4.0)
+        table = whole[whole.Label .== "after the recorder gap", :]
         @test table.Lookback_Hours ≈ (0:24) ./ 6
         @test .!ismissing.(table.LIFO_Hours) == [k <= 12 for k in 0:24]
         @test ismissing.(table.FIFO_Hours) == ismissing.(table.LIFO_Hours)
+        edge = whole[whole.Label .== "at a batch epoch", :]
+        @test .!ismissing.(edge.LIFO_Hours[13:14]) == [true, false]
+        @test ismissing.(edge.FIFO_Hours) == ismissing.(edge.LIFO_Hours)
     finally
         rm(run_dir; recursive = true, force = true)
     end

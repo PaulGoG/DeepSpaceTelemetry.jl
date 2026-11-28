@@ -21,16 +21,18 @@ run's `descriptor.toml` where a run is involved.
 
 ## From 3.3.1 to 3.3.2
 
-The interfaces are unchanged. A configuration or a sweep that 3.3.1
-accepted outside the documented schema may now stop before the run:
+The run-directory contract and the configuration schema are unchanged. A
+configuration or a sweep argument that 3.3.1 accepted outside the documented
+schema, or recorded without applying it, may now stop before the run:
 
 | 3.3.1 | 3.3.2 |
 |---|---|
 | `inf` for a key converted to an instant, a period or a count, or for `sigmoid_steepness` under the sigmoid profile: an `InexactError`, before the run or during it, or the mission aborted (the range) | refused with a `[CONFIG]` error that names the key; `inf` for a key the configuration does not use (`low_latency_after_hours` without a low-latency period, `recovery_hours` of a generation event) passes as before |
 | a value that is no array in place of an array of tables: `events = ""` read as no events | refused; `events = []` is no events |
-| a section that is no table: a `MethodError`, or, for `[provenance]` and `[payload]`, accepted | refused |
+| a section that is no table: a `MethodError`, or, for `[provenance]` and `[payload]`, accepted | refused, also by `--tick` and by a sweep, which read `[simulation]` before the configuration check |
 | `run_sweep.jl --seeds a:step:b` ran `a:b` | runs the stepped range |
-| `--set` of a key outside the schema or of `[provenance]`: the runs kept the default; of an array of tables or of the `[post_processing.publication]` table: the value replaced it | refused |
+| `--set` of a key outside the schema or of `[provenance]`: the runs kept the default; `--set disruption.events=`, an empty value for an array of tables: the runs lost the list | refused |
+| `--set` of a key the sweep sets for every run (`simulation.rng_seed`, the four figure and export switches of `[post_processing]`, `post_processing.publication.enabled`): recorded in `sweep.toml` and overwritten | refused |
 
 The products of a run that 3.3.1 completed are unchanged except where the
 changelog lists a fix: a transfer that fills its contact window, the marker

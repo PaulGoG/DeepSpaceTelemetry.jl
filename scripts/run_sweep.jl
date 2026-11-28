@@ -11,22 +11,9 @@ include(joinpath(@__DIR__, "activate.jl"))
 # restarting the script with --threads=N when Julia was started with fewer;
 # every `--set section.key=value` applies to all runs.
 
-# `a:b`, `a:step:b`, or a comma-separated list of integers.
-function parse_seeds(text::AbstractString)
-    parts = split(text, ':')
-    if length(parts) == 1
-        return parse.(Int, split(text, ','))
-    elseif length(parts) == 2
-        return collect(parse(Int, parts[1]):parse(Int, parts[2]))
-    elseif length(parts) == 3
-        return collect(parse(Int, parts[1]):parse(Int, parts[2]):parse(Int, parts[3]))
-    end
-    error("--seeds takes a:b, a:step:b, or a comma-separated list (got \"$text\").")
-end
-
 config_arg = ""
 prefix = ""
-seeds = Int[]
+seeds_text = ""
 workers = 0
 overrides = String[]
 args = copy(ARGS)
@@ -36,7 +23,7 @@ while i <= length(args)
     a = args[i]
     if a == "--seeds"
         global i += 1
-        global seeds = parse_seeds(args[i])
+        global seeds_text = args[i]
     elseif a == "--workers"
         global i += 1
         global workers = parse(Int, args[i])
@@ -54,7 +41,7 @@ isempty(config_arg) && error(
     "usage: julia scripts/run_sweep.jl <config.toml> <PREFIX> --seeds a:b [--workers N] [--set key=value ...]",
 )
 isempty(prefix) && error("A run-ID prefix is required.")
-isempty(seeds) && error("--seeds is required.")
+isempty(seeds_text) && error("--seeds is required.")
 
 # Parallel members need threads; the script restarts itself once with enough.
 if workers > Threads.nthreads() && !haskey(ENV, "DEEPSPACETELEMETRY_SWEEP_RELAUNCH")
@@ -69,7 +56,7 @@ cfg = DeepSpaceTelemetry.TelemetryCore.load_config(config_arg)
 result = DeepSpaceTelemetry.Sweeps.run_sweep(
     cfg;
     prefix = prefix,
-    seeds = seeds,
+    seeds = DeepSpaceTelemetry.Sweeps.parse_seeds(seeds_text),
     overrides = overrides,
     workers = workers,
 )

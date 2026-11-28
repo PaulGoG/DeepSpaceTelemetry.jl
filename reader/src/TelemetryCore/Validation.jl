@@ -53,6 +53,9 @@ Warnings:
     recovery tail truncated by it; overlapping events (capacity composes as
     the minimum, the loss multiplier as the maximum); `loss_multiplier < 1`
     (no effect) or NaN (no loss while the event is active)
+  - `max_inflight_batches` below ⌈S/T⌉ + 1, `S` the segment duration and
+    `T` the nominal batch transfer time (the emitter refills the link once
+    per segment, and the link idles between two refills)
   - `post_processing.state_raster` with `generate_mask_timeline` disabled
     (the raster is drawn from the mask timeline and is skipped)
   - unrecognized sections and keys, which would otherwise fall back to
@@ -66,11 +69,10 @@ function validate_config(cfg::AbstractDict)
     end
     # Unrecognized-key sweep. Every section of the schema is a table but
     # `labels`, an array of tables checked below.
+    require_section_tables(cfg)
     for (section, content) in cfg
         if !haskey(KNOWN_CONFIG_KEYS, section)
             @warn "[CONFIG] Unrecognized section [$section] — its keys are ignored."
-        elseif section != "labels" && !(content isa AbstractDict)
-            config_error("[CONFIG] [$section] must be a table (got $(repr(content))).")
         elseif !(section in FREE_FORM_SECTIONS) && content isa AbstractDict
             for key in keys(content)
                 key in KNOWN_CONFIG_KEYS[section] ||
@@ -215,15 +217,17 @@ function validate_config(cfg::AbstractDict)
     end
     # The emitter refills the link once per segment. Unless the batches
     # waiting behind the one in service outlast a segment, the link empties
-    # between two refills and idles with a backlog on board. (n − 1)·T ≥ S
-    # holds for n ≥ ⌈S/T⌉ + 1. The margin keeps a ratio that rounds just
-    # above an integer from asking for one batch more; it passes an idle
-    # time of at most 10⁻⁹ T per segment.
+    # between two refills and idles with a backlog on board. In nominal
+    # transfer times (n − 1)·T ≥ S holds for n ≥ ⌈S/T⌉ + 1; the count is a
+    # lower bound, since a batch that awaits a retry keeps its place in the
+    # window. The margin keeps a ratio that rounds just above an integer
+    # from asking for one batch more, and passes a ratio up to 10⁻⁹ above
+    # one.
     transfer_sec = tel_settings.nominal_batch_transfer_sec
     needed = ceil(Int, segment_duration_sec / transfer_sec - 1e-9) + 1
     if tel_settings.max_inflight_batches < needed
         @warn "[CONFIG] telemetry.max_inflight_batches = $(tel_settings.max_inflight_batches): the emitter places batches on the link once per segment ($(segment_duration_sec) s), and the batches waiting behind the one in service last $(round((tel_settings.max_inflight_batches - 1) * transfer_sec, digits = 1)) s at full capacity, less than a segment, so the link can empty and idle until the next segment boundary. " *
-              "At least $needed batches in flight keep the link served."
+              "At least $needed batches in flight are needed to keep the link served."
     end
 
     # -- [contacts], [[events.markers]], [[labels]], [ground], [post_processing.publication] --

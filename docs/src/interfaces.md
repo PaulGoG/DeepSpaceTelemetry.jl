@@ -33,16 +33,18 @@ one run at a time.
    entry-point scripts.** Semantic versioning applies to those three: a
    change that alters what a consumer reads from a run directory, rejects a
    configuration that was accepted, or changes a script's arguments or
-   products is a major release. Where this contract records a writer's
-   deviation from it, bringing the writer into line is a defect fix, listed
-   on the [Upgrading and Support](@ref) page. The fix comes in a minor
+   products is a major release. Where a writer deviates from this contract,
+   bringing it into line is a defect fix, listed on the
+   [Upgrading and Support](@ref) page. The fix comes in a minor
    release if it changes what a consumer reads from the tick-clock runs of
    the shipped scenarios, as 3.3.0 did in moving the instants of
    `events_rx.csv` to the completion of the transfer, and in a patch release
-   otherwise. Refusing, before the run, a configuration that an earlier
-   release accepted but could not run to its end, or a value outside the
-   documented types and argument syntax that an earlier release ran by
-   accident, is a defect fix of the same kind. The Julia modules and functions are the implementation and may
+   otherwise. A defect fix of the same kind is the refusal, before the run,
+   of a configuration that an earlier release accepted but could not run to
+   its end, of a value outside the documented types and argument syntax that
+   it ran by accident, or of an argument that it recorded as applied while
+   the runs ignored it; so is reading as written an argument outside the
+   documented syntax that it misread. The Julia modules and functions are the implementation and may
    change between minor releases; the API pages document them for
    contributors. The exception is `RunAdapter`: its public names are
    versioned with this contract.

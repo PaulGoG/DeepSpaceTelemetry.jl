@@ -149,6 +149,25 @@ function checked_table_array(v, name::String)
 end
 
 """
+    require_section_tables(cfg::AbstractDict) -> Nothing
+
+Aborts with a `[CONFIG]` error naming the section when a section of the
+schema holds a value that is no table; `labels`, an array of tables, is left
+to [`checked_table_array`](@ref). [`validate_config`](@ref) and
+[`tick_configuration`](@ref) apply it to a live configuration before they
+read a section.
+"""
+function require_section_tables(cfg::AbstractDict)
+    for (section, content) in cfg
+        haskey(KNOWN_CONFIG_KEYS, section) || continue
+        section == "labels" ||
+            content isa AbstractDict ||
+            config_error("[CONFIG] [$section] must be a table (got $(repr(content))).")
+    end
+    return nothing
+end
+
+"""
     checked_flag(v, name::String) -> Bool
 
 Coerces a config value to `Bool` with a `[CONFIG]` error naming the key when
@@ -511,7 +530,8 @@ A copy of a configuration switched to `simulation.mode = "tick"` with the
 same mission span: `mission_days` set from [`mission_span_days`](@ref),
 `speed_up` and `mission_wall_seconds` removed, and the console status
 panel off. A wall scenario runs deterministically through it; a
-configuration already in tick mode comes back unchanged.
+configuration already in tick mode comes back unchanged. A section that is
+no table is refused ([`require_section_tables`](@ref)).
 
 # Examples
 ```jldoctest
@@ -524,6 +544,7 @@ julia> sim["mode"], sim["mission_days"], haskey(sim, "speed_up")
 ```
 """
 function tick_configuration(cfg::AbstractDict)
+    require_section_tables(cfg)
     out = deepcopy(Dict{String,Any}(cfg))
     simulation_mode(out) == "tick" && return out
     days = mission_span_days(out)

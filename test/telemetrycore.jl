@@ -898,6 +898,126 @@ end
         cfg[section][key] = Inf
         @test_throws "$section.$key must be finite" TelemetryCore.estimate_artifacts(cfg)
     end
+    # Each accessor that converts such a key refuses it by itself, whichever
+    # reads the configuration first.
+    set(cfg, section, key, value) = (get!(Dict{String,Any}, cfg, section)[key] = value; cfg)
+    entry(pairs...) = Any[Dict{String,Any}(pairs...)]
+    rates = valid_test_cfg()
+    delete!(rates["telemetry"], "max_batches_per_hour")
+    rates["telemetry"]["onboard_data_rate_kbps"] = 75.0
+    opening = "2035-01-01T08:00:00"
+    for (name, accessor, cfg) in (
+        (
+            "simulation.mission_wall_seconds",
+            TelemetryCore.mission_wall_seconds,
+            set(valid_test_cfg(), "simulation", "mission_wall_seconds", Inf),
+        ),
+        (
+            "simulation.mission_days",
+            TelemetryCore.mission_days_setting,
+            set(valid_test_cfg(), "simulation", "mission_days", Inf),
+        ),
+        (
+            "simulation.speed_up",
+            TelemetryCore.mission_span_days,
+            set(valid_test_cfg(), "simulation", "speed_up", Inf),
+        ),
+        (
+            "simulation.speed_up",
+            TelemetryCore.simulation_settings,
+            set(valid_test_cfg(), "simulation", "speed_up", Inf),
+        ),
+        (
+            "simulation.initial_downtime_days",
+            TelemetryCore.simulation_settings,
+            set(valid_test_cfg(), "simulation", "initial_downtime_days", Inf),
+        ),
+        (
+            "telemetry.downlink_kbps",
+            TelemetryCore.telemetry_settings,
+            set(rates, "telemetry", "downlink_kbps", Inf),
+        ),
+        (
+            "physics.sample_rate",
+            TelemetryCore.physics_settings,
+            set(valid_test_cfg(), "physics", "sample_rate", Inf),
+        ),
+        (
+            "physics.segment_duration_sec",
+            TelemetryCore.physics_settings,
+            set(valid_test_cfg(), "physics", "segment_duration_sec", Inf),
+        ),
+        (
+            "events.markers[1].low_latency_duration_hours",
+            TelemetryCore.event_marker_settings,
+            set(
+                valid_test_cfg(),
+                "events",
+                "markers",
+                entry("time" => opening, "low_latency_duration_hours" => Inf),
+            ),
+        ),
+        (
+            "disruption.events[1].start_day",
+            TelemetryCore.disruption_event_settings,
+            set(
+                valid_test_cfg(),
+                "disruption",
+                "events",
+                entry("start_day" => Inf, "duration_hours" => 1.0),
+            ),
+        ),
+        (
+            "disruption.events[1].duration_hours",
+            TelemetryCore.disruption_event_settings,
+            set(
+                valid_test_cfg(),
+                "disruption",
+                "events",
+                entry("start_day" => 0.1, "duration_hours" => Inf),
+            ),
+        ),
+        (
+            "contacts.passes[1].duration_hours",
+            TelemetryCore.contacts_settings,
+            set(
+                valid_test_cfg(),
+                "contacts",
+                "passes",
+                entry("start" => opening, "duration_hours" => Inf),
+            ),
+        ),
+        (
+            "contacts.low_latency_periods[1].duration_hours",
+            TelemetryCore.contacts_settings,
+            set(
+                valid_test_cfg(),
+                "contacts",
+                "low_latency_periods",
+                entry("start" => opening, "duration_hours" => Inf),
+            ),
+        ),
+        (
+            "retention.grace_hours",
+            TelemetryCore.retention_settings,
+            set(valid_test_cfg(), "retention", "grace_hours", Inf),
+        ),
+        (
+            "retention.log_rotate_mb",
+            TelemetryCore.retention_settings,
+            set(valid_test_cfg(), "retention", "log_rotate_mb", Inf),
+        ),
+    )
+        @test_throws "$name must be finite" accessor(cfg)
+    end
+    mktempdir() do dir
+        path = joinpath(dir, "passes.csv")
+        write(path, "Start,DurationHours\n$opening,Inf\n")
+        cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+        @test_throws "contacts.schedule_csv row 1 DurationHours must be finite" TelemetryCore.contacts_settings(
+            cfg,
+        )
+    end
 end
 
 @testset "Arrays of tables" begin
@@ -935,6 +1055,9 @@ end
         cfg = valid_test_cfg()
         cfg[section] = value
         @test_throws "[$section] must be a table" check(cfg)
+        # The conversion to the tick clock reads [simulation] before the
+        # check and refuses the same way.
+        @test_throws "[$section] must be a table" TelemetryCore.tick_configuration(cfg)
     end
     # An empty array is a configuration without entries.
     cfg = valid_test_cfg()

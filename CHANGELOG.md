@@ -6,8 +6,10 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
-The tables of the tick-clock runs of the ten gallery scenarios are
-byte-identical to those of 3.3.1 under the fixes below.
+On the tick-clock runs of the twelve shipped scenarios, the tables, the
+batches with their metadata, the PNG figures and the run records are
+byte-identical to those of 3.3.1 under the fixes below, wall-clock and
+provenance entries apart.
 
 ### Fixed
 - A transfer whose work equals the capacity left in a contact window, to
@@ -60,13 +62,18 @@ byte-identical to those of 3.3.1 under the fixes below.
   and a date gave a `MethodError`. A section given a value that is no table,
   such as `[[disruption]]` written for `[[disruption.events]]`, is refused
   the same way; it gave a `MethodError` that named no key, or, for
-  `[provenance]` and `[payload]`, passed the check. The accessors read the
-  snapshots of earlier runs as before.
-- `scripts/run_sweep.jl --seeds a:step:b` runs the stepped range; it ran
-  `a:b`. A `--set` override of a key outside the configuration schema is
-  refused; it left every run on the default while `sweep.toml` recorded it
-  as applied. An override of an array of tables, which a dotted key cannot
-  address, or of `[provenance]`, which the pipeline writes, is refused too.
+  `[provenance]` and `[payload]`, passed the check. The conversion to the
+  tick clock (`--tick`, the sweeps), which reads `[simulation]` before the
+  check, refuses it too (`TelemetryCore.require_section_tables`). The
+  accessors read the snapshots of earlier runs as before.
+- `scripts/run_sweep.jl --seeds a:step:b` runs the stepped range
+  (`Sweeps.parse_seeds`); it ran `a:b`. A `--set` override of a key outside
+  the configuration schema is refused; it left every run on the default
+  while `sweep.toml` recorded it as applied. An override of an array of
+  tables, which a dotted key cannot address, or of `[provenance]`, which the
+  pipeline writes, is refused too, as is one of a key the sweep sets for
+  every run (`Sweeps.SWEEP_SET_KEYS`: the seed, the figure and export
+  switches, the publication export), which was recorded and overwritten.
 - The overlap warning of `validate_config` also catches a link event inside
   a longer one that started earlier, whatever lies between them; it
   compared neighbors in start order only.
@@ -77,7 +84,9 @@ byte-identical to those of 3.3.1 under the fixes below.
 - `validate_config` warns when the in-flight window cannot bridge one
   emitter step, `(max_inflight_batches − 1) ×` transfer time
   `< segment_duration_sec`: the emitter refills the link once per segment,
-  and the link then idles between refills with a backlog on board.
+  and the link then idles between refills with a backlog on board. The
+  count it states is a lower bound: a batch that awaits a retry keeps its
+  place in the window.
 - A run created under the `packages` directory of a depot, the default
   data root of a copy installed by Pkg, draws a `[RUN]` warning: `Pkg.gc`
   deletes it with the package version (`TelemetryCore.inside_depot`).
@@ -94,12 +103,15 @@ byte-identical to those of 3.3.1 under the fixes below.
 - The worked readers of the Analysis Interfaces page use `RunAdapter`,
   whose names are versioned, in place of `TelemetryCore` functions. The
   physics page states the capacity floor `min_link_factor`, the
-  discretization error of the transfer integral, the cadence of the
-  emitter, and the two quantile conventions of the alert-latency table.
+  discretization error of the transfer integral and the deferral to the
+  next pass of a transfer that the exact integral completes within that
+  error of the end of a pass, the cadence of the emitter, and the two
+  quantile conventions of the alert-latency table.
 - The versioning principle of the Analysis Interfaces page counts as a
   defect fix the refusal of a configuration that an earlier release could
-  not run to its end, or ran outside the documented types and syntax; the
-  Upgrading and Support page lists the refusals of this release.
+  not run to its end or ran outside the documented types and syntax, and of
+  an argument it recorded without applying; the Upgrading and Support page
+  lists the refusals of this release.
 
 ## [3.3.1] - 2026-11-17
 

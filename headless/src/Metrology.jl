@@ -639,7 +639,10 @@ The number of whole batches the on-board recorder discarded at its ceiling:
 the whole batch content spans that each of the [`recorder_spans`](@ref)
 holds. A span still open at the mission end counts the batches finalized
 before it: the batch whose content span ends at the mission end is not
-generated, nor one left incomplete there.
+generated, nor one left incomplete there. An emitter outage inside a span
+is not taken out ([`recorder_spans`](@ref)): after a restart of the emitter
+during an overflow the count includes the batches the outage left
+unproduced.
 """
 function discarded_batches(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)

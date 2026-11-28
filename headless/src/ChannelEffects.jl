@@ -304,10 +304,9 @@ work it leaves undone lasts at most 10⁻⁹/c seconds at capacity `c`, below
 the millisecond above `c = 10⁻⁶`; under a disruption of severity above
 1 − 10⁻⁶ a transfer can complete that much earlier. When the work left
 exceeds the capacity of a step by less than the tolerance, the transfer
-completes in that step, at the instant of the linear interpolant, and not
-in the next one. That instant is the end of the step where the capacity is
-flat, linear or concave across it; where it is convex it is earlier, by
-the discretization error of the step.
+completes in that step and not in the next one, at the instant of the
+linear interpolant: the end of the step, or an instant before it by no more
+than the discretization error of the step.
 """
 const WORK_TOLERANCE_SEC = 1e-9
 
@@ -328,7 +327,11 @@ smooth on each; within the sub-interval that completes the transfer the
 capacity is interpolated linearly between its ends and the integral solved
 for `τ` ([`linear_fill_time`](@ref)). Exact for a capacity that is
 piecewise linear between the breakpoints, second order in `step_sec`
-otherwise. A step of positive capacity completes the transfer when the work
+otherwise. The order is that of the integral: the completion instant is
+discontinuous in the work at the capacity left in a contact window, and a
+transfer that the exact integral completes with less capacity left in the
+window than the error of the rule, at the end of a shaped pass, is carried
+to the next window. A step of positive capacity completes the transfer when the work
 left after it is within [`WORK_TOLERANCE_SEC`](@ref), so a transfer whose
 work equals the capacity left in a contact window completes at the end of
 that window and not, on a rounding residual, at the opening of the next.

@@ -35,8 +35,34 @@
         "contacts.passes=3",
         "labels.label=burst",
         "provenance.note=first",
+        # Keys the sweep sets for every run: the override was recorded and
+        # then overwritten.
+        "simulation.rng_seed=5",
+        "post_processing.hdf5_export=true",
+        "post_processing.session_figures=true",
+        "post_processing.publication.enabled=true",
     )
         @test_throws ArgumentError Sweeps.sweep_configuration(cfg, 1; overrides = [bad])
+    end
+    # The seeds as the script receives them.
+    @test Sweeps.parse_seeds("1:2:9") == [1, 3, 5, 7, 9]
+    @test Sweeps.parse_seeds("3:-1:1") == [3, 2, 1]
+    @test Sweeps.parse_seeds("2:4") == [2, 3, 4]
+    @test Sweeps.parse_seeds("1,4") == [1, 4]
+    for bad in ("1:3,5", "1:0:5", "1:2:3:4", "a:b")
+        @test_throws ArgumentError Sweeps.parse_seeds(bad)
+    end
+    # A section that is no table is refused by name before the sweep reads
+    # it; a publication entry that is no table reaches the configuration
+    # check, which names it.
+    for (section, value) in (("simulation", 3), ("post_processing", "x"))
+        malformed = merge(cfg, Dict{String,Any}(section => value))
+        @test_throws "[$section] must be a table" Sweeps.sweep_configuration(malformed, 1)
+    end
+    scalar_publication = deepcopy(cfg)
+    scalar_publication["post_processing"]["publication"] = true
+    @test_throws "post_processing.publication must be a table" with_logger(NullLogger()) do
+        TelemetryCore.validate_config(Sweeps.sweep_configuration(scalar_publication, 1))
     end
     known = Sweeps.sweep_configuration(
         cfg,

@@ -249,6 +249,13 @@
             feed = read(joinpath(run_dir, "holes.csv"), String)
             write(joinpath(torn_dir, "holes.csv"), feed * "lost,ARCH_bat")
             @test isequal(RunAdapter.declared_holes(torn), declared)
+            # A feed that holds its header alone has no rows; one with CRLF
+            # line ends reads as the original.
+            rx = read(joinpath(run_dir, "events_rx.csv"), String)
+            write(joinpath(torn_dir, "events_rx.csv"), first(split(rx, '\n')) * "\n")
+            @test RunAdapter.arrival_events(torn) == RunAdapter.ArrivalEvent[]
+            write(joinpath(torn_dir, "events_rx.csv"), replace(rx, "\n" => "\r\n"))
+            @test RunAdapter.arrival_events(torn) == events
         end
         # The descriptor names the run, the producer, and the products with
         # their hashes.

@@ -3,6 +3,8 @@
 ```@docs
 DeepSpaceTelemetry.Sweeps
 DeepSpaceTelemetry.Sweeps.FIGURE_FREE_POST_PROCESSING
+DeepSpaceTelemetry.Sweeps.SWEEP_SET_KEYS
+DeepSpaceTelemetry.Sweeps.parse_seeds
 DeepSpaceTelemetry.Sweeps.apply_override!
 DeepSpaceTelemetry.Sweeps.require_known_override
 DeepSpaceTelemetry.Sweeps.parse_override

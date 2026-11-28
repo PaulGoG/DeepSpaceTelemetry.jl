@@ -35,6 +35,53 @@ const FIGURE_FREE_POST_PROCESSING = (
 )
 
 """
+    SWEEP_SET_KEYS
+
+The keys [`sweep_configuration`](@ref) sets for every run whatever the
+configuration holds: the seed, the switches of
+[`FIGURE_FREE_POST_PROCESSING`](@ref), and the publication export. An
+override of one of them would be recorded and then overwritten, so
+[`require_known_override`](@ref) refuses it.
+"""
+const SWEEP_SET_KEYS = (
+    "simulation.rng_seed",
+    ("post_processing." * first(switch) for switch in FIGURE_FREE_POST_PROCESSING)...,
+    "post_processing.publication.enabled",
+)
+
+"""
+    parse_seeds(text::AbstractString) -> Vector{Int}
+
+The seeds of a sweep given as text: a range `a:b` or `a:step:b`, or a
+comma-separated list of integers. Text of another form throws an
+`ArgumentError`.
+
+# Examples
+```jldoctest
+julia> Sweeps.parse_seeds("1:2:7") == [1, 3, 5, 7]
+true
+
+julia> Sweeps.parse_seeds("4,9") == [4, 9]
+true
+```
+"""
+function parse_seeds(text::AbstractString)
+    parts = split(text, ':')
+    if length(parts) == 1
+        return parse.(Int, split(text, ','))
+    elseif length(parts) == 2
+        return collect(parse(Int, parts[1]):parse(Int, parts[2]))
+    elseif length(parts) == 3
+        return collect(parse(Int, parts[1]):parse(Int, parts[2]):parse(Int, parts[3]))
+    end
+    throw(
+        ArgumentError(
+            "[SWEEP] Seeds are a:b, a:step:b, or a comma-separated list (got \"$text\").",
+        ),
+    )
+end
+
+"""
     apply_override!(cfg::AbstractDict, key::AbstractString, value) -> AbstractDict
 
 Sets the dotted `key` (`section.key`, any depth) of `cfg` to `value`,
@@ -133,6 +180,9 @@ function require_known_override(key::AbstractString)
     elseif length(parts) > 2
         throw(ArgumentError("[SWEEP] Override \"$key\": $section.$name has no keys."))
     end
+    key in SWEEP_SET_KEYS && throw(
+        ArgumentError("[SWEEP] Override \"$key\": the sweep sets this key for every run."),
+    )
     return nothing
 end
 
@@ -143,8 +193,9 @@ The configuration of one sweep run: `cfg` on the tick clock
 ([`TelemetryCore.tick_configuration`](@ref)), every `"section.key=value"`
 override applied, `simulation.rng_seed = seed`, the switches of
 [`FIGURE_FREE_POST_PROCESSING`](@ref), and the publication export off. An
-override of a key outside the configuration schema, of an array of tables or
-of `[provenance]` is refused ([`require_known_override`](@ref)). The figures themselves are skipped by
+override of a key outside the configuration schema, of an array of tables,
+of `[provenance]`, or of one of the [`SWEEP_SET_KEYS`](@ref) is refused
+([`require_known_override`](@ref)). The figures themselves are skipped by
 [`run_one`](@ref).
 """
 function sweep_configuration(
@@ -163,8 +214,10 @@ function sweep_configuration(
     for (key, value) in FIGURE_FREE_POST_PROCESSING
         post[key] = value
     end
+    # A publication entry that is no table is left to the configuration
+    # check, which names it.
     publication = get!(Dict{String,Any}, post, "publication")
-    publication["enabled"] = false
+    publication isa AbstractDict && (publication["enabled"] = false)
     return out
 end
 
