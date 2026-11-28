@@ -216,8 +216,9 @@ function validate_config(cfg::AbstractDict)
     # The emitter refills the link once per segment. Unless the batches
     # waiting behind the one in service outlast a segment, the link empties
     # between two refills and idles with a backlog on board. (n − 1)·T ≥ S
-    # holds for n ≥ ⌈S/T⌉ + 1; the margin keeps a ratio that rounds just
-    # above an integer from asking for one batch more.
+    # holds for n ≥ ⌈S/T⌉ + 1. The margin keeps a ratio that rounds just
+    # above an integer from asking for one batch more; it passes an idle
+    # time of at most 10⁻⁹ T per segment.
     transfer_sec = tel_settings.nominal_batch_transfer_sec
     needed = ceil(Int, segment_duration_sec / transfer_sec - 1e-9) + 1
     if tel_settings.max_inflight_batches < needed

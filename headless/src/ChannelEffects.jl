@@ -304,9 +304,10 @@ work it leaves undone lasts at most 10⁻⁹/c seconds at capacity `c`, below
 the millisecond above `c = 10⁻⁶`; under a disruption of severity above
 1 − 10⁻⁶ a transfer can complete that much earlier. When the work left
 exceeds the capacity of a step by less than the tolerance, the transfer
-completes inside that step, at the instant of the linear interpolant,
-rather than at its end; the two instants differ by the discretization
-error of the step.
+completes in that step, at the instant of the linear interpolant, and not
+in the next one. That instant is the end of the step where the capacity is
+flat, linear or concave across it; where it is convex it is earlier, by
+the discretization error of the step.
 """
 const WORK_TOLERANCE_SEC = 1e-9
 

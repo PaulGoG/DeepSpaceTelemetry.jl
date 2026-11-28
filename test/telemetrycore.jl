@@ -779,13 +779,21 @@ end
     cfg["telemetry"]["max_inflight_batches"] = 7
     @test !any(contains("max_inflight_batches"), config_warnings(cfg))
     # 660 batches per hour: transfers of 3600 / 660 s, eleven of which fill
-    # a segment exactly, so twelve suffice; 11 × (3600 / 660) rounds to
-    # 59.99999999999999 s and must not ask for a twelfth.
+    # a segment exactly, so twelve in flight suffice, although
+    # 11 × (3600 / 660) rounds to 59.99999999999999 s.
     cfg["telemetry"]["max_batches_per_hour"] = 660.0
     cfg["telemetry"]["max_inflight_batches"] = 12
     @test !any(contains("max_inflight_batches"), config_warnings(cfg))
     cfg["telemetry"]["max_inflight_batches"] = 11
     @test any(contains("At least 12 batches in flight"), config_warnings(cfg))
+    # 780 batches per hour: thirteen transfers fill a segment and fourteen
+    # in flight suffice, although 60 / (3600 / 780) rounds to
+    # 13.000000000000002.
+    cfg["telemetry"]["max_batches_per_hour"] = 780.0
+    cfg["telemetry"]["max_inflight_batches"] = 14
+    @test !any(contains("max_inflight_batches"), config_warnings(cfg))
+    cfg["telemetry"]["max_inflight_batches"] = 13
+    @test any(contains("At least 14 batches in flight"), config_warnings(cfg))
 end
 
 @testset "Non-finite configuration values" begin

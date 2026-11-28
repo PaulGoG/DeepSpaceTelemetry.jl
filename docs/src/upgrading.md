@@ -26,11 +26,11 @@ accepted outside the documented schema may now stop before the run:
 
 | 3.3.1 | 3.3.2 |
 |---|---|
-| `inf` for a key converted to an instant, a period or a count: accepted, then an `InexactError` in the run, or the mission aborted (the range) | refused with a `[CONFIG]` error that names the key; `inf` for a key the configuration does not use (`low_latency_after_hours` without a low-latency period, `recovery_hours` of a generation event) passes as before |
+| `inf` for a key converted to an instant, a period or a count, or for `sigmoid_steepness` under the sigmoid profile: an `InexactError`, before the run or during it, or the mission aborted (the range) | refused with a `[CONFIG]` error that names the key; `inf` for a key the configuration does not use (`low_latency_after_hours` without a low-latency period, `recovery_hours` of a generation event) passes as before |
 | a value that is no array in place of an array of tables: `events = ""` read as no events | refused; `events = []` is no events |
 | a section that is no table: a `MethodError`, or, for `[provenance]` and `[payload]`, accepted | refused |
 | `run_sweep.jl --seeds a:step:b` ran `a:b` | runs the stepped range |
-| `--set` of a key outside the schema, of an array of tables or of `[provenance]`: the runs kept the default | refused |
+| `--set` of a key outside the schema or of `[provenance]`: the runs kept the default; of an array of tables or of the `[post_processing.publication]` table: the value replaced it | refused |
 
 The products of a run that 3.3.1 completed are unchanged except where the
 changelog lists a fix: a transfer that fills its contact window, the marker
