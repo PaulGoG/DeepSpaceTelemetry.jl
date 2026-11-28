@@ -305,8 +305,8 @@ the millisecond above `c = 10⁻⁶`; under a disruption of severity above
 1 − 10⁻⁶ a transfer can complete that much earlier. When the work left
 exceeds the capacity of a step by less than the tolerance, the transfer
 completes in that step and not in the next one, at the instant of the
-linear interpolant: the end of the step, or an instant before it by no more
-than the discretization error of the step.
+linear interpolant: the end of the step, or before it by a term of third
+order in the step (8 ms at 60 s steps on the wing of an 8-hour sine pass).
 """
 const WORK_TOLERANCE_SEC = 1e-9
 

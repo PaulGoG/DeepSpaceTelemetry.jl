@@ -72,8 +72,9 @@ provenance entries apart.
   while `sweep.toml` recorded it as applied. An override of an array of
   tables, which a dotted key cannot address, or of `[provenance]`, which the
   pipeline writes, is refused too, as is one of a key the sweep sets for
-  every run (`Sweeps.SWEEP_SET_KEYS`: the seed, the figure and export
-  switches, the publication export), which was recorded and overwritten.
+  every run (`Sweeps.SWEEP_SET_KEYS`: the seed, the four post-processing
+  switches a sweep turns off, the publication export), which was recorded
+  and overwritten.
 - The overlap warning of `validate_config` also catches a link event inside
   a longer one that started earlier, whatever lies between them; it
   compared neighbors in start order only.

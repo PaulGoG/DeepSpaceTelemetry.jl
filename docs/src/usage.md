@@ -278,9 +278,12 @@ outside the configuration schema is refused, as is an array of tables such
 as `disruption.events`, which a dotted key cannot address, and
 `[provenance]`, which the pipeline writes; a sweep over event lists takes
 one configuration file per list. The keys the sweep sets for every run are
-refused too: `simulation.rng_seed`, which comes from `--seeds`, the figure
-and export switches of `[post_processing]`, and
-`post_processing.publication.enabled`. The runs land under
+refused too: `simulation.rng_seed`, which comes from `--seeds`, the four
+switches it turns off in `[post_processing]` (`generate_mask_timeline`,
+`state_raster`, `session_figures`, `hdf5_export`), and
+`post_processing.publication.enabled`. The other figure and publication
+keys can be overridden and are recorded, without effect: a sweep draws no
+figures. The runs land under
 `data/runs/<PREFIX>_seed<seed>/`, and their post-processing writes the gap table and the metrology tables but no
 figures and no mask timeline. `data/sweeps/<PREFIX>/` receives
 `summary.csv`, one row per run with the seed and the totals of

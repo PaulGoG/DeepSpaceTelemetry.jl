@@ -53,8 +53,8 @@ const SWEEP_SET_KEYS = (
     parse_seeds(text::AbstractString) -> Vector{Int}
 
 The seeds of a sweep given as text: a range `a:b` or `a:step:b`, or a
-comma-separated list of integers. Text of another form throws an
-`ArgumentError`.
+comma-separated list of integers. Text of another form, a zero step, or an
+integer beyond `Int` throws an `ArgumentError`.
 
 # Examples
 ```jldoctest
@@ -66,19 +66,23 @@ true
 ```
 """
 function parse_seeds(text::AbstractString)
-    parts = split(text, ':')
-    if length(parts) == 1
-        return parse.(Int, split(text, ','))
-    elseif length(parts) == 2
-        return collect(parse(Int, parts[1]):parse(Int, parts[2]))
-    elseif length(parts) == 3
-        return collect(parse(Int, parts[1]):parse(Int, parts[2]):parse(Int, parts[3]))
-    end
-    throw(
+    malformed() = throw(
         ArgumentError(
-            "[SWEEP] Seeds are a:b, a:step:b, or a comma-separated list (got \"$text\").",
+            "[SWEEP] Seeds are a:b, a:step:b with a nonzero step, or a comma-separated list of integers (got \"$text\").",
         ),
     )
+    parts = split(text, ':')
+    length(parts) <= 3 || malformed()
+    numbers = Int[]
+    for token in (length(parts) == 1 ? split(text, ',') : parts)
+        number = tryparse(Int, token)
+        number === nothing && malformed()
+        push!(numbers, number)
+    end
+    length(parts) == 1 && return numbers
+    length(parts) == 2 && return collect(numbers[1]:numbers[2])
+    numbers[2] == 0 && malformed()
+    return collect(numbers[1]:numbers[2]:numbers[3])
 end
 
 """
@@ -131,8 +135,9 @@ key of the configuration schema: a section absent from
 or the `post_processing.publication` table itself. An array of tables
 (`TelemetryCore.TABLE_ARRAY_KEYS`, `[[labels]]`), which a dotted key cannot
 address, and `[provenance]`, which the pipeline writes for each run, are
-refused as well. `[payload]` takes any key. An override of an unknown
-key would leave every run on the default while `sweep.toml` records it as
+refused as well, as is one of the [`SWEEP_SET_KEYS`](@ref), which the sweep
+would overwrite. `[payload]` takes any key. An override of an unknown key
+would leave every run on the default while `sweep.toml` records it as
 applied.
 """
 function require_known_override(key::AbstractString)

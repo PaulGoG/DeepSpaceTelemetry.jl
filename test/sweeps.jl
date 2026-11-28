@@ -49,8 +49,8 @@
     @test Sweeps.parse_seeds("3:-1:1") == [3, 2, 1]
     @test Sweeps.parse_seeds("2:4") == [2, 3, 4]
     @test Sweeps.parse_seeds("1,4") == [1, 4]
-    for bad in ("1:3,5", "1:0:5", "1:2:3:4", "a:b")
-        @test_throws ArgumentError Sweeps.parse_seeds(bad)
+    for bad in ("1:3,5", "1:0:5", "1:2:3:4", "a:b", "1:99999999999999999999", "")
+        @test_throws "[SWEEP] Seeds are" Sweeps.parse_seeds(bad)
     end
     # A section that is no table is refused by name before the sweep reads
     # it; a publication entry that is no table reaches the configuration
