@@ -326,8 +326,9 @@ alerts are the live batches delivered under both, and at each `δ` an alert
 whose window holds a batch that never arrived under one of the two is left
 out. The Kaplan–Meier columns use every alert, a live batch delivered under
 the realized doctrine (`N_Alerts_All` counts them at each `δ`). Under each
-doctrine a window that holds an undelivered batch is censored at the run
-end, `T_end − t_m` with `T_end` the mission end, and a window that holds
+doctrine a window that holds an undelivered batch is censored at the end
+of the run, `T_end − t_m` with `T_end` the instant of [`run_end`](@ref),
+and a window that holds
 data discarded at the on-board recorder ([`recorder_spans`](@ref)) never
 completes, nor, under the realized doctrine, one that holds a batch lost
 after its last retransmission (the counterfactual drain reassigns the
@@ -349,7 +350,7 @@ function alert_latency_table(run_dir::String; lookback_hours::Float64 = 72.0)
     steps = floor(Int, lookback_hours * TelemetryCore.MS_PER_HOUR / span.value)
     first_epoch = schedule[1].content_epoch
     hours(ms::Millisecond) = ms.value / TelemetryCore.MS_PER_HOUR
-    t_end = TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+    t_end = run_end(run_dir)
     spans = recorder_spans(run_dir)
     # Content intervals of the batches lost for good under the realized
     # doctrine (retry budget exhausted); the counterfactual drain reassigns
@@ -493,15 +494,15 @@ ground), `Delay_Hours` = availability minus content end (missing when
 undelivered), `LowLatency` — whether the batch reached the ground inside a
 low-latency period of the run's contact model, also where the period
 overlaps a nominal pass — and `Due`: whether `content_end +
-delivery_requirement_hours` falls at or before the mission end, so that the
-requirement could be checked within the run. Built on
-[`delivery_schedule`](@ref); rows sorted by content epoch.
+delivery_requirement_hours` falls at or before the end of the run
+([`run_end`](@ref)), so that the requirement could be checked within the
+run. Built on [`delivery_schedule`](@ref); rows sorted by content epoch.
 """
 function delivery_delay_table(run_dir::String)
     schedule = delivery_schedule(run_dir)
     cfg = TelemetryCore.load_run_config(run_dir)
     vis = TelemetryCore.visibility_model(cfg)
-    t_end = TelemetryCore.mission_end(cfg)
+    t_end = run_end(run_dir)
     requirement = TelemetryCore.post_processing_settings(cfg).delivery_requirement_hours
     R_ms = Millisecond(round(Int, requirement * TelemetryCore.MS_PER_HOUR))
     in_low_latency(t::DateTime) = any(w -> w.start <= t < w.stop, vis.low_latency)
@@ -539,7 +540,7 @@ and `fraction_within_resolved` (`NaN` when its denominator is 0). `due`,
 `pending`, and `fraction_within_resolved` are `missing` for a table without
 the `Due` column (an older run). `fraction_within` counts every generated
 batch, so a batch generated less than the requirement before the end of the
-run counts as non-compliant although it is not yet due.
+run ([`run_end`](@ref)) counts as non-compliant although it is not yet due.
 `fraction_within_resolved` counts the batches that were due or delivered by
 the end of the run and the discarded ones:
 `within / (generated − pending + discarded)`.
@@ -576,24 +577,112 @@ function delivery_compliance(
     )
 end
 
+# The rows of component_events.csv; an empty table when the run has none.
+function component_events(run_dir::String)
+    path = joinpath(run_dir, "component_events.csv")
+    isfile(path) ||
+        return DataFrame(SimTime = DateTime[], Component = String[], Event = String[])
+    return TelemetryCore.read_table(path)
+end
+
+# The (SimTime, Event) pairs of the down, restart, and stop rows of one
+# component in a component_events table, in file order; other events (the
+# stalled / recovered rows of runs before 2.8.0) are left out.
+function lifecycle_rows(events::DataFrame, component::String)
+    rows = Tuple{DateTime,String}[]
+    for r in eachrow(events)
+        r.Component == component || continue
+        event = String(r.Event)
+        event in ("down", "restart", "stop") || continue
+        push!(rows, (DateTime(r.SimTime), event))
+    end
+    return rows
+end
+
+"""
+    run_end(run_dir::String) -> DateTime
+
+The instant the mission clock of a run stopped: the latest `SimTime` of the
+`stop` rows of `component_events.csv`; without one, the later of the last
+rows of the emitter and the receiver when both are `down`; otherwise the
+nominal mission end (`TelemetryCore.mission_end` of the configuration
+snapshot). A run whose process was killed leaves no `stop` row and is taken
+at the nominal end; runs made before 3.4.0 hold no `stop` rows.
+"""
+function run_end(run_dir::String)
+    events = component_events(run_dir)
+    stops = DateTime[DateTime(r.SimTime) for r in eachrow(events) if r.Event == "stop"]
+    isempty(stops) || return maximum(stops)
+    emitter = lifecycle_rows(events, "emitter")
+    receiver = lifecycle_rows(events, "receiver")
+    if !isempty(emitter) &&
+       !isempty(receiver) &&
+       last(emitter)[2] == "down" &&
+       last(receiver)[2] == "down"
+        return max(last(emitter)[1], last(receiver)[1])
+    end
+    return TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+end
+
+"""
+    generation_end(run_dir::String) -> DateTime
+
+The instant the emitter stopped generating: the `SimTime` of its last row
+in `component_events.csv` when that row is `down` or `stop`; otherwise (no
+row, or a restart) the nominal mission end.
+"""
+function generation_end(run_dir::String)
+    emitter = lifecycle_rows(component_events(run_dir), "emitter")
+    !isempty(emitter) && last(emitter)[2] in ("down", "stop") && return last(emitter)[1]
+    return TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+end
+
+# The emitter outages [down, resume) of a run with events_tx table `tx`: a
+# down row of the emitter followed by its restart row, resumed at the
+# gap_end of the k-th STREAM gap for the k-th restart (at the restart row
+# when the log holds fewer); empty intervals are dropped.
+function emitter_outages(run_dir::String, tx::DataFrame)
+    emitter = lifecycle_rows(component_events(run_dir), "emitter")
+    resumes = DateTime[
+        DateTime(r.SimTime) for
+        r in eachrow(tx) if String(r.Batch) == "STREAM" && r.Event == "gap_end"
+    ]
+    outages = Tuple{DateTime,DateTime}[]
+    k = 0
+    for i in eachindex(emitter)
+        emitter[i][2] == "restart" || continue
+        k += 1
+        (i > 1 && emitter[i-1][2] == "down") || continue
+        down = emitter[i-1][1]
+        resume = k <= length(resumes) ? resumes[k] : emitter[i][1]
+        resume > down && push!(outages, (down, resume))
+    end
+    return outages
+end
+
 """
     recorder_spans(run_dir::String) -> Vector{Tuple{DateTime,DateTime}}
 
 The content intervals `[start, stop)` the on-board recorder discarded at its
-ceiling, from the `RECORDER` gap rows of `events_tx.csv`; a span still open
-at the end of the log closes at the mission end. The parts of a span that
-a scheduled generation gap (`SCHEDULED` rows) covers held no data and are
-left out. A stream gap of an emitter outage is not: it starts at the
-content end of the last batch, which during an overflow is where the
-recorder began to discard.
+ceiling, from the `RECORDER` gap rows of `events_tx.csv`, sorted; a span
+still open at the end of the log closes where generation ended
+([`generation_end`](@ref)), and is dropped when it opens there or later.
+The parts of a span that a scheduled generation gap (`SCHEDULED` rows)
+covers held no data and are left out, as are the emitter outages, from the
+failure recorded in `component_events.csv` to the resumption of the
+replacement emitter. Without a component record a stream gap is not taken
+out: it starts at the content end of the last batch, which during an
+overflow is where the recorder began to discard.
 """
 function recorder_spans(run_dir::String)
     tx = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
     isempty(tx) && return Tuple{DateTime,DateTime}[]
     t_end = TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
-    recorder = gap_spans(tx, ("RECORDER",), t_end)
+    recorder =
+        filter!(s -> s[1] < s[2], gap_spans(tx, ("RECORDER",), generation_end(run_dir)))
     isempty(recorder) && return recorder
-    return subtract_spans(recorder, gap_spans(tx, ("SCHEDULED",), t_end))
+    spans = subtract_spans(recorder, gap_spans(tx, ("SCHEDULED",), t_end))
+    return sort!(subtract_spans(spans, emitter_outages(run_dir, tx)))
 end
 
 # The [gap_start, gap_end) intervals of the gap rows of `sources` in an
@@ -636,22 +725,26 @@ end
     discarded_batches(run_dir::String) -> Int
 
 The number of whole batches the on-board recorder discarded at its ceiling:
-the whole batch content spans that each of the [`recorder_spans`](@ref)
-holds. A span still open at the mission end counts the batches finalized
-before it: the batch whose content span ends at the mission end is not
-generated, nor one left incomplete there. An emitter outage inside a span
-is not taken out ([`recorder_spans`](@ref)): after a restart of the emitter
-during an overflow the count includes the batches the outage left
-unproduced.
+the whole batch content spans that each piece of the
+[`recorder_spans`](@ref) holds. A piece that ends at a clean end of
+generation ([`generation_end`](@ref): a `stop` row of the emitter, or the
+mission end) counts the batches whose content span ends before it: the
+batch whose content span ends there is not generated, nor one left
+incomplete. At an emitter failure the log does not tell whether the batch
+completing at that instant was discarded before the failure, and it is
+counted.
 """
 function discarded_batches(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)
     physics = TelemetryCore.physics_settings(cfg)
     batch_ms = round(Int, physics.batch_size * physics.segment_duration_sec * 1000)
-    t_end = TelemetryCore.mission_end(cfg)
+    g_end = generation_end(run_dir)
+    emitter = lifecycle_rows(component_events(run_dir), "emitter")
+    clean = isempty(emitter) || last(emitter)[2] != "down"
     return sum(recorder_spans(run_dir); init = 0) do (start, stop)
         length_ms = (stop - start).value
-        stop == t_end ? max(cld(length_ms, batch_ms) - 1, 0) : fld(length_ms, batch_ms)
+        stop == g_end && clean ? max(cld(length_ms, batch_ms) - 1, 0) :
+        fld(length_ms, batch_ms)
     end
 end
 

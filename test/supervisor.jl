@@ -76,6 +76,15 @@ end
             @test counts == Dict(:a => 0, :b => 0)
             ev = events(dir)
             @test any((ev.Component .== "a") .& (ev.Event .== "down"))
+            # The partner is recorded as stopped at the instant the clock
+            # stopped, before the horizon.
+            @test nrow(ev) == 2
+            @test [String(e) for e in ev[ev.Component .== "b", :Event]] == ["stop"]
+            t_down = only(ev[ev.Component .== "a", :SimTime])
+            t_stop = only(ev[ev.Component .== "b", :SimTime])
+            @test t_down == DateTime(2035) + Minute(1)
+            @test t_down <= t_stop <= t_down + Minute(1)
+            @test t_stop == clock.now_sim
 
             # restart: the failed component is relaunched after the hook ran.
             dir = mkpath(joinpath(tmp, "restart"))
@@ -105,6 +114,7 @@ end
             @test hook_calls == [(:a, 1)]
             ev = events(dir)
             @test [String(e) for e in ev[ev.Component .== "a", :Event]] == ["down", "restart"]
+            @test !any(==("stop"), ev.Event)
 
             # continue: the partner keeps running one-sided.
             dir = mkpath(joinpath(tmp, "continue"))
@@ -125,6 +135,32 @@ end
             @test !stop[] && counts[:a] == 0
             ev = events(dir)
             @test all(==("down"), ev.Event) && nrow(ev) == 1
+
+            # a stop before the horizon: both components are recorded at the
+            # instant the clock stopped
+            dir = mkpath(joinpath(tmp, "stop"))
+            stop = Threads.Atomic{Bool}(false)
+            clock = new_clock()
+            stopper =
+                () -> begin
+                    while clock.now_sim < DateTime(2035) + Minute(5)
+                        TelemetryCore.wait_until!(clock, clock.now_sim + Minute(1))
+                    end
+                    stop[] = true
+                    :stopped
+                end
+            spawners = Dict{Symbol,Function}(
+                :a => attempt -> TelemetryCore.tick_spawn(clock, 0, stopper),
+                :b =>
+                    attempt -> TelemetryCore.tick_spawn(clock, 0, healthy(clock, stop)),
+            )
+            Supervisor.supervise_ticks!(spawners, dir, clock, stop, policy("abort"))
+            ev = events(dir)
+            @test [String(c) for c in ev.Component] == ["a", "b"]
+            @test all(==("stop"), ev.Event)
+            @test ev.SimTime[1] == ev.SimTime[2] == clock.now_sim
+            @test DateTime(2035) + Minute(5) <= clock.now_sim <= DateTime(2035) + Minute(6)
+            @test !TelemetryCore.horizon_reached(clock)
         end
     end
 end

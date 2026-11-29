@@ -210,6 +210,23 @@ end
         @test table.LIFO_Median_Hours[1:5] ≈ minutes.([1.0, 1.0, 2.0, 3.0, 5.0]) rtol =
             1e-12
         @test isnan(table.LIFO_Median_Hours[6])
+        # The run stopped at t0 + 9 min: under the counterfactual drain LIVE_6
+        # (t_m = t0 + 6 min) is censored at 3 min, before the 5 min of LIVE_5,
+        # so the product-limit estimate falls to zero at 5 min and the upper
+        # quartile is reached.
+        component_event(dir, t, component, event) = TelemetryCore.write_table(
+            joinpath(dir, "component_events.csv"),
+            DataFrame(SimTime = [t], Component = [component], Event = [event]);
+            append = isfile(joinpath(dir, "component_events.csv")),
+        )
+        for component in ("emitter", "receiver")
+            component_event(dir, t0 + Minute(9), component, "stop")
+        end
+        stopped = Metrology.alert_latency_table(dir; lookback_hours = 0.25)
+        @test stopped.FIFO_KM_Q75_Hours ≈ fill(5 / 60, nrow(stopped)) rtol = 1e-12
+        @test stopped.N_Censored_FIFO == table.N_Censored_FIFO
+        @test stopped.FIFO_KM_Median_Hours ≈ table.FIFO_KM_Median_Hours rtol = 1e-12
+        @test stopped.LIFO_KM_Median_Hours ≈ table.LIFO_KM_Median_Hours rtol = 1e-12
     end
 end
 
@@ -332,6 +349,116 @@ end
             MetrologyFigures.plot_alert_latency(dir; plots_dir = joinpath(dir, "plots"))
         end
         @test path !== nothing && isfile(path)
+    end
+end
+
+@testset "Discarded batches on a run that stopped early or lost its emitter" begin
+    # Batches of 3 min; the nominal mission end is t0 + 30 min.
+    snapshot(dir) = open(joinpath(dir, "config_snapshot.toml"), "w") do io
+        write(
+            io,
+            """
+            [simulation]
+            speed_up = 60.0
+            start_sim_time = "2035-01-01T06:00:00"
+            mission_wall_seconds = 30.0
+            [physics]
+            data_source = "synthetic"
+            sample_rate = 4.0
+            segment_duration_sec = 60.0
+            batch_size = 3
+            """,
+        )
+    end
+    t0 = DateTime(2035, 1, 1, 6)
+    m(k) = t0 + Minute(k)
+    component_event(dir, t, component, event) = TelemetryCore.write_table(
+        joinpath(dir, "component_events.csv"),
+        DataFrame(SimTime = [t], Component = [component], Event = [event]);
+        append = isfile(joinpath(dir, "component_events.csv")),
+    )
+    # Halt of the clock inside an overflow open since 06:10: the batch whose
+    # content span ends at the stop is not generated.
+    for (stop_minute, expected) in ((15, 1), (16, 1), (17, 2))
+        mktempdir() do dir
+            snapshot(dir)
+            TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+            for component in ("emitter", "receiver")
+                component_event(dir, m(stop_minute), component, "stop")
+            end
+            @test Metrology.run_end(dir) == m(stop_minute)
+            @test Metrology.generation_end(dir) == m(stop_minute)
+            @test Metrology.recorder_spans(dir) == [(m(10), m(stop_minute))]
+            @test Metrology.discarded_batches(dir) == expected
+        end
+    end
+    # Emitter down for good inside an overflow open since 06:10, the run
+    # continuing to the mission end; the batch completing at the failure is
+    # counted.
+    for (down_minute, expected) in ((14, 1), (16, 2))
+        mktempdir() do dir
+            snapshot(dir)
+            TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+            component_event(dir, m(down_minute), "emitter", "down")
+            @test Metrology.run_end(dir) == m(30)
+            @test Metrology.generation_end(dir) == m(down_minute)
+            @test Metrology.recorder_spans(dir) == [(m(10), m(down_minute))]
+            @test Metrology.discarded_batches(dir) == expected
+        end
+    end
+    # Emitter down at 06:14, receiver stopped at 06:20 (overflow open since 06:10).
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+        component_event(dir, m(14), "emitter", "down")
+        component_event(dir, m(20), "receiver", "stop")
+        @test Metrology.run_end(dir) == m(20)
+        @test Metrology.generation_end(dir) == m(14)
+        @test Metrology.recorder_spans(dir) == [(m(10), m(14))]
+        @test Metrology.discarded_batches(dir) == 1
+    end
+    # Both components down, the run ended at the later failure.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(3), "LIVE_batch_1", "gen")
+        component_event(dir, m(14), "emitter", "down")
+        component_event(dir, m(20), "receiver", "down")
+        @test Metrology.run_end(dir) == m(20)
+        @test Metrology.generation_end(dir) == m(14)
+    end
+    # Emitter outage 06:10–06:18 inside an overflow 06:06–06:27, restarted
+    # immediately: the outage is taken out of the recorder span.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(6), "RECORDER", "gap_start")
+        component_event(dir, m(10), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(6), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(18), "STREAM", "gap_end")
+        component_event(dir, m(18), "emitter", "restart")
+        TelemetryCore.log_tx_event(dir, m(27), "RECORDER", "gap_end")
+        @test Metrology.run_end(dir) == m(30)
+        @test Metrology.generation_end(dir) == m(30)
+        @test Metrology.recorder_spans(dir) == [(m(6), m(10)), (m(18), m(27))]
+        @test Metrology.discarded_batches(dir) == 4
+    end
+    # No component record: the run lasted to the mission end.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(20), "RECORDER", "gap_start")
+        @test Metrology.run_end(dir) == m(30)
+        @test Metrology.generation_end(dir) == m(30)
+        @test Metrology.recorder_spans(dir) == [(m(20), m(30))]
+        @test Metrology.discarded_batches(dir) == 3
+    end
+    # A span that opens after the stop does not exist.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(20), "RECORDER", "gap_start")
+        for component in ("emitter", "receiver")
+            component_event(dir, m(15), component, "stop")
+        end
+        @test isempty(Metrology.recorder_spans(dir))
+        @test Metrology.discarded_batches(dir) == 0
     end
 end
 
@@ -464,6 +591,59 @@ end
         end
         @test isfile(joinpath(dir, "delivery_delay.csv"))
         @test isfile(joinpath(dir, "plots", "delivery_delay.pdf"))
+    end
+
+    # Due is judged against the end of the run: content ends 05:57, 06:00 and
+    # 06:03, the requirement is 30 min, the mission ends at 07:00.
+    component_event(dir, t, component, event) = TelemetryCore.write_table(
+        joinpath(dir, "component_events.csv"),
+        DataFrame(SimTime = [t], Component = [component], Event = [event]);
+        append = isfile(joinpath(dir, "component_events.csv")),
+    )
+    for (stop_minute, expected) in (
+        (nothing, [true, true, true]),
+        (31, [true, true, false]),
+        (27, [true, false, false]),
+    )
+        mktempdir() do dir
+            t0 = DateTime(2035, 1, 1, 6)
+            D = Minute(3)
+            open(joinpath(dir, "config_snapshot.toml"), "w") do io
+                write(
+                    io,
+                    """
+                    [simulation]
+                    speed_up = 60.0
+                    start_sim_time = "2035-01-01T06:00:00"
+                    mission_wall_seconds = 60.0
+                    [physics]
+                    data_source = "synthetic"
+                    sample_rate = 4.0
+                    segment_duration_sec = 60.0
+                    batch_size = 3
+                    [post_processing]
+                    delivery_requirement_hours = 0.5
+                    """,
+                )
+            end
+            for (name, epoch) in
+                (("ARCH_batch_1", t0 - 2D), ("ARCH_batch_2", t0 - D), ("LIVE_batch_3", t0))
+                bdir = mkpath(joinpath(dir, "ground", name))
+                write(
+                    joinpath(bdir, "metadata.json"),
+                    """{"batch_id":$(TelemetryCore.batch_id(name)),"segment_count":3,"created_at":"$(epoch + D)","content_epoch":"$epoch"}""",
+                )
+                TelemetryCore.log_tx_event(dir, epoch + D, name, "gen")
+            end
+            TelemetryCore.log_rx_event(dir, t0 + Hour(30), "ARCH_batch_1", "ingested", 0)
+            TelemetryCore.log_rx_event(dir, t0 + Minute(10), "LIVE_batch_3", "ingested", 0)
+            if stop_minute !== nothing
+                for component in ("emitter", "receiver")
+                    component_event(dir, t0 + Minute(stop_minute), component, "stop")
+                end
+            end
+            @test Metrology.delivery_delay_table(dir).Due == expected
+        end
     end
 
     @testset "Requirement label at a free slot beside its rule" begin

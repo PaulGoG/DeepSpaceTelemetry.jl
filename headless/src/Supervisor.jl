@@ -337,7 +337,7 @@ end
     log_component_event!(run_dir, clock, component, event)
 
 Appends one row to the single-writer `component_events.csv`
-(`SimTime,Component,Event`; events `down` and `restart`) through
+(`SimTime,Component,Event`; events `down`, `restart`, and `stop`) through
 [`TelemetryCore.write_table`](@ref), the header with the first row.
 Instants are written in the form of [`TelemetryCore.timestamp_text`](@ref).
 """
@@ -421,10 +421,13 @@ with an exception meets `policy.on_component_failure` through
 task that never parks holds the clock. The driver touches the files of
 `heartbeats` while it releases wakeups and removes them when it returns. A
 paced driver stops sleeping once `stop_flag` is raised or `halt_path`
-exists. Lifecycle transitions are appended to `component_events.csv`;
-failures, policy decisions, and restarts are logged as `[SUPERVISOR]`
-records through the logger of the calling task (the global logger under
-[`run_mission`](@ref); the component tasks log to their own files).
+exists. Lifecycle transitions are appended to `component_events.csv`; when
+the clock stops before its horizon (the `HALT` sentinel, the stop flag of
+the abort policy), one `stop` row per component still running is appended
+at the clock's final instant. Failures, policy decisions, and restarts are
+logged as `[SUPERVISOR]` records through the logger of the calling task
+(the global logger under [`run_mission`](@ref); the component tasks log to
+their own files).
 """
 function supervise_ticks!(
     spawners::Dict{Symbol,<:Function},
@@ -438,23 +441,34 @@ function supervise_ticks!(
 )
     tasks = Dict{Symbol,Task}(name => spawn(0) for (name, spawn) in spawners)
     restart_counts = Dict{Symbol,Int}(name => 0 for name in keys(spawners))
+    stayed_down = Set{Symbol}()
     TelemetryCore.run_ticks!(
         clock,
         tasks;
-        on_task_failed = (name, task) -> apply_failure_policy!(
-            name,
-            task,
-            run_dir,
-            clock,
-            stop_flag,
-            policy,
-            restart_counts,
-            spawners,
-            on_restart,
-        ),
+        on_task_failed = (name, task) -> begin
+            result = apply_failure_policy!(
+                name,
+                task,
+                run_dir,
+                clock,
+                stop_flag,
+                policy,
+                restart_counts,
+                spawners,
+                on_restart,
+            )
+            result === nothing && push!(stayed_down, name)
+            result
+        end,
         heartbeats = heartbeats,
         should_stop = () -> stop_flag[] || isfile(halt_path),
     )
+    # A clock stopped before its horizon: a stop row per component still running.
+    if !TelemetryCore.horizon_reached(clock)
+        for name in sort!(collect(keys(spawners)))
+            name in stayed_down || log_component_event!(run_dir, clock, name, "stop")
+        end
+    end
     return restart_counts
 end
 
