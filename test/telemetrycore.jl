@@ -794,6 +794,15 @@ end
     @test !any(contains("max_inflight_batches"), config_warnings(cfg))
     cfg["telemetry"]["max_inflight_batches"] = 13
     @test any(contains("At least 14 batches in flight"), config_warnings(cfg))
+    # A transfer time far below a segment gives a ratio beyond the integer
+    # range; the check compares the count in floating point.
+    for rate in (1e30, 1e300)
+        cfg = valid_test_cfg()
+        cfg["telemetry"]["max_batches_per_hour"] = rate
+        @test (@test_logs (:warn, r"max_inflight_batches") match_mode = :any TelemetryCore.validate_config(
+            cfg,
+        )) isa AbstractDict
+    end
 end
 
 @testset "Non-finite configuration values" begin

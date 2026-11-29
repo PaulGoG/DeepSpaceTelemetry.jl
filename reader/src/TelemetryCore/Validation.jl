@@ -222,12 +222,16 @@ function validate_config(cfg::AbstractDict)
     # lower bound, since a batch that awaits a retry keeps its place in the
     # window. The margin keeps a ratio that rounds just above an integer
     # from asking for one batch more, and passes a ratio up to 10⁻⁹ above
-    # one.
+    # one. The count is kept in floating point, since the ratio of a
+    # configuration with a transfer time far below a segment exceeds the
+    # integer range.
     transfer_sec = tel_settings.nominal_batch_transfer_sec
-    needed = ceil(Int, segment_duration_sec / transfer_sec - 1e-9) + 1
+    needed = ceil(segment_duration_sec / transfer_sec - 1e-9) + 1
     if tel_settings.max_inflight_batches < needed
+        needed_text =
+            needed < maxintfloat(Float64) ? string(round(Int, needed)) : string(needed)
         @warn "[CONFIG] telemetry.max_inflight_batches = $(tel_settings.max_inflight_batches): the emitter places batches on the link once per segment ($(segment_duration_sec) s), and the batches waiting behind the one in service last $(round((tel_settings.max_inflight_batches - 1) * transfer_sec, digits = 1)) s at full capacity, less than a segment, so the link can empty and idle until the next segment boundary. " *
-              "At least $needed batches in flight are needed to keep the link served."
+              "At least $needed_text batches in flight are needed to keep the link served."
     end
 
     # -- [contacts], [[events.markers]], [[labels]], [ground], [post_processing.publication] --
