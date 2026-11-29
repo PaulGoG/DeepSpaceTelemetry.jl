@@ -474,3 +474,127 @@ end
         ],
     ) == 1.0
 end
+
+@testset "Transfer decision at the end of a transmitting stretch" begin
+    day = DateTime(2035, 1, 1)
+    far = DateTime(2035, 2, 1)
+    T = 28800.0
+    opening = day + Hour(8)
+    at(s) = opening + Millisecond(round(Int, 1000 * s))
+    # ∫₀ˢ sin²(π u / T) du and ∫ u sin²(π u / T) du on the 8 h sine pass.
+    F(s) = s / 2 - T / (4π) * sin(2π * s / T)
+    G(s) = s^2 / 4 - T * s / (4π) * sin(2π * s / T) - T^2 / (8π^2) * cos(2π * s / T)
+    sine = TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sine")
+    link = ChannelEffects.LinkModel(sine)
+
+    # The exact integral completes the transfer δ before the end of the pass; the
+    # tolerance is 1e-10 s of work over the capacity sin²(πδ/T) at that instant,
+    # plus the millisecond grid.
+    for (δ, tol_ms) in ((10.0, 1), (5.0, 2), (2.0, 8))
+        W = F(T - δ) - F(T - 2520)
+        segments = Tuple{DateTime,DateTime}[]
+        done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far; segments)
+        @test done !== nothing
+        @test abs((done - at(T - δ)).value) <= tol_ms
+        @test segments == [(at(T - 2520), done)]
+    end
+
+    # A work content above what the rest of the pass holds completes in the next
+    # pass.
+    W = F(T) - F(T - 2520) + 1e-6
+    done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far)
+    @test done !== nothing && Date(done) == Date(2035, 1, 2) && done >= opening + Day(1)
+
+    # Blackout onset at 11:30: a work content just above the integral up to the
+    # onset completes after the blackout, just below it before.
+    timeline = ChannelEffects.build_disruption_timeline(
+        Dict{String,Any}(
+            "disruption" => Dict{String,Any}(
+                "events" => [
+                    Dict{String,Any}(
+                        "start_day" => 11.5 / 24,
+                        "duration_hours" => 1.0,
+                        "recovery_hours" => 0.0,
+                        "severity" => 1.0,
+                    ),
+                ],
+            ),
+        ),
+        day,
+    )
+    blackout = ChannelEffects.LinkModel(sine, timeline)
+    K = F(12600.0) - F(12510.0)
+    onset = day + Hour(11) + Minute(30)
+    resumed = day + Hour(12) + Minute(30)
+    @test K ≈ 86.40284870011419 rtol = 1e-12
+    for ε in (1e-6, 1e-5, 1e-4)
+        segments = Tuple{DateTime,DateTime}[]
+        done =
+            ChannelEffects.transfer_completion(blackout, at(12510.0), K + ε, far; segments)
+        @test done !== nothing && resumed <= done <= resumed + Millisecond(1)
+        @test first(segments) == (at(12510.0), onset)
+    end
+    # The capacity at 11:30 is sin²(0.4375π) = 0.96194.
+    for ε in (1e-5, 1e-3)
+        done = ChannelEffects.transfer_completion(blackout, at(12510.0), K - ε, far)
+        @test done !== nothing &&
+              abs((done - onset).value + round(Int, 1000 * ε / 0.96194)) <= 1
+    end
+
+    # Capacity integral on the sine pass against the closed form; zero outside the
+    # pass and for an empty or reversed interval.
+    for (a, b) in ((0.0, T), (1000.0, 20000.0), (26280.0, 28800.0))
+        @test ChannelEffects.capacity_integral(link, at(a), at(b)) ≈ F(b) - F(a) atol = 1e-9
+    end
+    @test ChannelEffects.capacity_integral(link, at(T - 100), at(T) + Hour(1)) ≈
+          F(T) - F(T - 100) atol = 1e-9
+    @test ChannelEffects.capacity_integral(link, day, opening) == 0.0
+    @test ChannelEffects.capacity_integral(link, at(200.0), at(100.0)) == 0.0
+
+    # Partial blackout (severity 0.6) from 10:00 for 1 h with a 2 h recovery: the
+    # factor is 0.4 from 10:00 to 11:00 and rises linearly to 1 at 13:00, α + βs
+    # with s the seconds from the opening.
+    ramp_timeline = ChannelEffects.build_disruption_timeline(
+        Dict{String,Any}(
+            "disruption" => Dict{String,Any}(
+                "events" => [
+                    Dict{String,Any}(
+                        "start_day" => 10 / 24,
+                        "duration_hours" => 1.0,
+                        "recovery_hours" => 2.0,
+                        "severity" => 0.6,
+                    ),
+                ],
+            ),
+        ),
+        day,
+    )
+    ramp = ChannelEffects.LinkModel(sine, ramp_timeline)
+    α, β = -0.5, 0.6 / 7200
+    expected =
+        F(7200.0) - F(3600.0) +
+        0.4 * (F(10800.0) - F(7200.0)) +
+        α * (F(18000.0) - F(10800.0)) +
+        β * (G(18000.0) - G(10800.0)) +
+        F(21600.0) - F(18000.0)
+    @test ChannelEffects.capacity_integral(ramp, at(3600.0), at(21600.0)) ≈ expected atol =
+        1e-8
+
+    # Sigmoid pass of steepness 10: T ln(cosh 10) / 10 over the whole pass; flat
+    # pass: the interval length.
+    sigmoid = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sigmoid", 10.0, 0.15),
+    )
+    @test ChannelEffects.capacity_integral(sigmoid, opening, opening + Hour(8)) ≈
+          T * log(cosh(10.0)) / 10 atol = 1e-8
+    flat = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "flat"),
+    )
+    @test ChannelEffects.capacity_integral(flat, at(100.0), at(5000.0)) ≈ 4900.0 atol = 1e-9
+
+    # A completion at 16:00 - 10 s lies before a horizon 5 s from the end of the
+    # pass and after one 20 s from it.
+    W = F(T - 10) - F(T - 2520)
+    @test ChannelEffects.transfer_completion(link, at(T - 2520), W, at(T - 5)) !== nothing
+    @test ChannelEffects.transfer_completion(link, at(T - 2520), W, at(T - 20)) === nothing
+end
