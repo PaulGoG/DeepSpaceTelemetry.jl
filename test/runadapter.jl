@@ -257,6 +257,82 @@
             write(joinpath(torn_dir, "events_rx.csv"), replace(rx, "\n" => "\r\n"))
             @test RunAdapter.arrival_events(torn) == events
         end
+        # Once the run has ended no line is being written: a last line without
+        # newline is read when it is a complete row and left out with a warning
+        # when it is not.
+        mktempdir() do tmp
+            feed_dir = joinpath(tmp, basename(run_dir))
+            cp(run_dir, feed_dir)
+            rx_path = joinpath(feed_dir, "events_rx.csv")
+            holes_path = joinpath(feed_dir, "holes.csv")
+            function open_with(sentinel)
+                for s in ("RUN_ACTIVE", "RUN_COMPLETE", "RUN_ABORTED", "RUN_POSTPROCESSING")
+                    rm(joinpath(feed_dir, s); force = true)
+                end
+                touch(joinpath(feed_dir, sentinel))
+                return RunAdapter.open_run(feed_dir)
+            end
+            header = "SimTime,Batch,Event,Attempt"
+            row1 = "2035-01-01T06:05:00.0,LIVE_batch_1,ingested,0"
+            row2 = "2035-01-01T06:08:00.0,LIVE_batch_2,ingested,0"
+            # Active run: the last row is read once its newline is written.
+            live = open_with("RUN_ACTIVE")
+            write(rx_path, header * "\n" * row1 * "\n" * row2)
+            @test length(RunAdapter.arrival_events(live)) == 1
+            cursor = RunAdapter.FeedCursor(live, :arrivals)
+            @test length(RunAdapter.arrival_events(cursor)) == 1
+            open(io -> write(io, "\n"), rx_path, "a")
+            rest = RunAdapter.arrival_events(cursor)
+            @test length(rest) == 1 && rest[1].batch == "LIVE_batch_2"
+            @test cursor.offset == filesize(rx_path)
+            # Ended run: a complete last row is read, without a warning.
+            quiet(x) = @test_logs min_level = Logging.Warn RunAdapter.arrival_events(x)
+            warned(x) = @test_logs (:warn, r"incomplete row") RunAdapter.arrival_events(x)
+            for sentinel in ("RUN_COMPLETE", "RUN_ABORTED")
+                ended = open_with(sentinel)
+                write(rx_path, header * "\n" * row1 * "\n" * row2)
+                kept = quiet(ended)
+                @test length(kept) == 2
+                @test kept[2].batch == "LIVE_batch_2" &&
+                      kept[2].event === :ingested &&
+                      kept[2].sim_time == DateTime(2035, 1, 1, 6, 8)
+            end
+            ended = open_with("RUN_COMPLETE")
+            cursor = RunAdapter.FeedCursor(ended, :arrivals)
+            @test length(quiet(cursor)) == 2
+            @test cursor.offset == filesize(rx_path) && cursor.rows == 2
+            @test isempty(quiet(cursor))
+            # Ended run: a last row cut inside a field is left out, once.
+            for tail in (
+                "2035-01-01T06:08:00.0",
+                "2035-01-01T06:08:00.0,LIVE_batch_2",
+                "2035-01-01T06:08:00.0,LIVE_batch_2,ingested",
+                "2035-01-01T06:08:00.0,LIVE_batch_2,ingested,",
+                "2035-01-01T06:08",
+            )
+                write(rx_path, header * "\n" * row1 * "\n" * tail)
+                @test length(warned(ended)) == 1
+                cursor = RunAdapter.FeedCursor(ended, :arrivals)
+                @test length(warned(cursor)) == 1
+                @test cursor.offset == filesize(rx_path)
+                @test isempty(quiet(cursor))
+            end
+            # Ended run: a header alone, without newline, holds no row.
+            write(rx_path, header)
+            @test isempty(quiet(ended))
+            # Holes feed: a complete last row with an empty Batch is read.
+            hole_header = "DeclaredAt,Cause,Batch,RowFirst,RowLast,ContentStart,ContentEnd"
+            hole_row = "2035-01-01T06:10:00.0,scheduled,,1,720,2035-01-01T06:00:00.0,"
+            write(holes_path, hole_header * "\n" * hole_row * "2035-01-01T06:03:00.0")
+            holes = RunAdapter.declared_holes(ended)
+            @test length(holes) == 1
+            @test holes[1].cause === :scheduled && ismissing(holes[1].batch)
+            @test holes[1].rows == 1:720
+            @test holes[1].content_end == DateTime(2035, 1, 1, 6, 3)
+            write(holes_path, hole_header * "\n" * hole_row * "2035-01-01T06:03")
+            holes = @test_logs (:warn, r"incomplete row") RunAdapter.declared_holes(ended)
+            @test isempty(holes)
+        end
         # The descriptor names the run, the producer, and the products with
         # their hashes.
         descriptor = TOML.parsefile(joinpath(run_dir, "descriptor.toml"))

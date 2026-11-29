@@ -516,10 +516,11 @@ end
     arrival_events(run::RunHandle; after::Int = 0) -> Vector{ArrivalEvent}
 
 The rows of `events_rx.csv` in file order, which is mission-time order,
-beyond the first `after` rows. The whole file is read; a last line still
-being written (no terminating newline yet) is left out, as by a
-[`FeedCursor`](@ref), which a streaming consumer uses to follow the feed at
-the cost of the new rows alone. A batch's payload is in `ground/` before its
+beyond the first `after` rows. The whole file is read; on an active run a
+last line still being written (no terminating newline yet) is left out, on a
+run that has ended it is read when complete, as by a [`FeedCursor`](@ref),
+which a streaming consumer uses to follow the feed at the cost of the new
+rows alone. A batch's payload is in `ground/` before its
 `ingested` row is appended.
 """
 function arrival_events(run::RunHandle; after::Int = 0)
@@ -651,8 +652,9 @@ Hole(
 The declared-hole feed `holes.csv` beyond its first `after` rows, each row
 a [`Hole`](@ref) with its `declared_at`, appended as the producer declares
 it; on a finished run the feed holds the holes of `masks/gaps.csv`. Empty
-while no hole has been declared (the file appears with the first). A last
-line still being written is left out, as by a [`FeedCursor`](@ref).
+while no hole has been declared (the file appears with the first). On an
+active run a last line still being written is left out; on a run that has
+ended it is read when complete ([`FeedCursor`](@ref)).
 """
 function declared_holes(run::RunHandle; after::Integer = 0)
     holes = declared_holes(FeedCursor(run, :holes))
@@ -679,7 +681,10 @@ complete line consumed and the count of rows read. Each call of
 only the bytes appended since the previous call, so following a feed costs
 O(new rows) per poll, where the `after` forms re-read the whole file. A
 line still being written (no terminating newline yet) is left for the next
-call. No file handle is held between calls, and an absent file yields no
+call. Once the run has ended (`RUN_COMPLETE` or `RUN_ABORTED`, read before
+the feed) no line is being written: a last line without newline is read when
+it is a complete row of the feed, and left out with a warning when it is not.
+No file handle is held between calls, and an absent file yields no
 rows until it appears.
 
 The run state is read before the feed, so the rows appended just ahead of
@@ -746,27 +751,84 @@ check_feed(cursor::FeedCursor, feed::Symbol) =
     )
 
 # The complete lines appended past the cursor, parsed under the feed's header;
-# the cursor moves past them. The first complete line is the header.
+# the cursor moves past them. The first complete line is the header. On a run
+# that has ended (sentinel read before the feed) no line is being written: a
+# last line without newline is read when it is a complete row, and left out
+# with a warning when it is not; the cursor then moves to the end of the file.
 function next_rows!(cursor::FeedCursor)
     isfile(cursor.path) || return DataFrame()
+    dir = dirname(cursor.path)
+    ended = isfile(joinpath(dir, "RUN_COMPLETE")) || isfile(joinpath(dir, "RUN_ABORTED"))
     bytes = open(cursor.path) do io
         seek(io, cursor.offset)
         read(io)
     end
     stop = findlast(==(UInt8('\n')), bytes)
-    stop === nothing && return DataFrame()
+    last_complete = something(stop, 0)
+    open_line = view(bytes, (last_complete+1):length(bytes))
+    blank = (UInt8(' '), UInt8('\t'), UInt8('\r'))
+    open_row = ended && any(!in(blank), open_line)
+    if !open_row
+        stop === nothing && return DataFrame()
+        start = 1
+        if isempty(cursor.header)
+            # `stop` is a newline, so a first one exists.
+            eol = findfirst(==(UInt8('\n')), bytes)::Int
+            cursor.header = rstrip(String(bytes[1:(eol-1)]), '\r')
+            start = eol + 1
+        end
+        cursor.offset += stop
+        start > stop && return DataFrame()
+        table = TelemetryCore.parse_table(cursor.header, view(bytes, start:stop))
+        cursor.rows += nrow(table)
+        return table
+    end
+    line = rstrip(String(open_line), '\r')
     start = 1
     if isempty(cursor.header)
-        # `stop` is a newline, so a first one exists.
+        if stop === nothing
+            # A single line without newline: the header alone.
+            cursor.header = line
+            cursor.offset += length(bytes)
+            return DataFrame()
+        end
         eol = findfirst(==(UInt8('\n')), bytes)::Int
         cursor.header = rstrip(String(bytes[1:(eol-1)]), '\r')
         start = eol + 1
     end
-    cursor.offset += stop
-    start > stop && return DataFrame()
-    table = TelemetryCore.parse_table(cursor.header, view(bytes, start:stop))
+    cursor.offset += length(bytes)
+    body = bytes[start:last_complete]
+    if complete_row(cursor.header, line)
+        append!(body, codeunits(line))
+        push!(body, UInt8('\n'))
+    else
+        @warn "[ADAPTER] $(basename(cursor.path)) ends in an incomplete row " *
+              "($(length(open_line)) bytes) although the run has ended: left out."
+    end
+    isempty(body) && return DataFrame()
+    table = TelemetryCore.parse_table(cursor.header, body)
     cursor.rows += nrow(table)
     return table
+end
+
+# Whether `line` holds every field of a row of the feed with header `header`:
+# the field count, the form of the instants and counters, and no empty field
+# other than `Batch`.
+function complete_row(header::AbstractString, line::AbstractString)
+    names = strip.(split(header, ','))
+    fields = split(line, ',')
+    length(fields) == length(names) || return false
+    timestamps = String.(TelemetryCore.TIMESTAMP_COLUMNS)
+    for (name, field) in zip(names, fields)
+        if name in timestamps
+            occursin(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{1,3}$", field) || return false
+        elseif name in ("Attempt", "RowFirst", "RowLast")
+            occursin(r"^\d+$", field) || return false
+        elseif name != "Batch"
+            isempty(field) && return false
+        end
+    end
+    return true
 end
 
 end # module RunAdapter
