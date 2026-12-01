@@ -34,9 +34,9 @@ is not an integer, which is refused:
 | a copy installed by Pkg writes runs under its package directory in the depot and warns; `Pkg.gc` removes them with the version | the default data root is `<first depot>/deepspacetelemetry/data`, outside the package directory, the same for every version and for an installed reader; `DEEPSPACETELEMETRY_DATA` and the `data_root` keyword override it; a checkout keeps `data/` of the clone |
 | a run with `contacts.schedule_csv` keeps the key in its snapshot, and post-processing and readers read the file as it is later | `config_snapshot.toml` holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order), `contacts.schedule_csv` emptied, and `provenance.schedule_csv_path` and `provenance.schedule_csv_sha256`; post-processing and readers use the passes of the run, and `provenance.config_sha256` identifies the pass list; new helpers `TelemetryCore.schedule_csv_path` and `Supervisor.embed_schedule_csv!` |
 
-On the tick-clock runs of the twelve shipped scenarios the tables are
-byte-identical to those of 3.4.0; the mission and session figures change by
-the extension of the time axis.
+On the tick-clock runs of the twelve shipped scenarios the tables and the
+session figures are byte-identical to those of 3.4.0; the mission summary
+of each changes by the extension of its time axis.
 
 ## From 3.3 to 3.4
 

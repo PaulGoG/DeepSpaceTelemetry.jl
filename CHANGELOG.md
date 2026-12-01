@@ -6,9 +6,11 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
-On the tick-clock runs of the twelve shipped scenarios the tables are
-byte-identical to those of 3.4.0. Their mission and session figures change:
-the time axis extends to the end of the run.
+On the tick-clock runs of the twelve shipped scenarios the tables, the
+batches with their metadata, the session figures and the run records are
+byte-identical to those of 3.4.0, wall-clock and provenance entries apart;
+the mission summary of each changes, its time axis extended to the end of
+the run.
 
 ### Added
 - `Metrology.receiver_end`, the instant of the receiver's last lifecycle row
