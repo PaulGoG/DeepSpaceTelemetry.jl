@@ -16,7 +16,7 @@ type: software
 authors:
   - family-names: "Gogîță"
     given-names: "Paul-Adrian"
-version: "3.4.0"
+version: "3.5.0"
 date-released: "2026-12-01"
 license: MIT
 repository-code: "https://github.com/PaulGoG/DeepSpaceTelemetry.jl"
