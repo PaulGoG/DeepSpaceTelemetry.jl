@@ -365,7 +365,8 @@ segment is due the loop serves the downlink and parks the task
 boundary of the payload grid, whichever comes first, so a scheduled
 generation gap interrupts production but not transmission. The loop ends at
 the horizon, on the stop flag, or on the `HALT` sentinel
-([`TelemetryCore.loop_should_stop`](@ref)).
+([`TelemetryCore.loop_should_stop`](@ref)); the condition is tested once
+per clock instant, before the segment due at that instant is generated.
 
 # Keyword arguments
 
@@ -451,7 +452,16 @@ function run_emitter(
         onboard_count = onboard_count,
     )
 
-    while !TelemetryCore.loop_should_stop(clock, stop, halt_path, "[EMITTER]")
+    # The stop condition is tested once per clock instant, before the segment due there is
+    # generated: an emitter that has generated waits and leaves at its next wakeup, so the
+    # segment due at the stop is not generated, as `Metrology.discarded_batches` assumes.
+    checked_at::Union{Nothing,DateTime} = nothing
+    while true
+        instant = TelemetryCore.get_current_sim_time(clock)
+        if checked_at != instant
+            TelemetryCore.loop_should_stop(clock, stop, halt_path, "[EMITTER]") && break
+            checked_at = instant
+        end
         # 1. Pacing: a segment is due once its content interval has elapsed.
         #    Until then serve the downlink and park until the next grid
         #    boundary.

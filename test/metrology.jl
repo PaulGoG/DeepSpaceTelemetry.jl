@@ -460,6 +460,185 @@ end
         @test isempty(Metrology.recorder_spans(dir))
         @test Metrology.discarded_batches(dir) == 0
     end
+    # Two emitter restarts inside one recorder gap 06:03–06:27: three pieces.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(3), "RECORDER", "gap_start")
+        component_event(dir, m(6), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(3), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(9), "STREAM", "gap_end")
+        component_event(dir, m(9), "emitter", "restart")
+        component_event(dir, m(15), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(3), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(18), "STREAM", "gap_end")
+        component_event(dir, m(18), "emitter", "restart")
+        TelemetryCore.log_tx_event(dir, m(27), "RECORDER", "gap_end")
+        @test Metrology.recorder_spans(dir) == [(m(3), m(6)), (m(9), m(15)), (m(18), m(27))]
+        @test Metrology.discarded_batches(dir) == 6
+        @test Metrology.generation_end(dir) == m(30)
+    end
+    # The restart budget exhausted: the second failure at 06:15 is final and the
+    # recorder gap stays open.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(3), "RECORDER", "gap_start")
+        component_event(dir, m(6), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(3), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(9), "STREAM", "gap_end")
+        component_event(dir, m(9), "emitter", "restart")
+        component_event(dir, m(15), "emitter", "down")
+        @test Metrology.generation_end(dir) == m(15)
+        @test Metrology.run_end(dir) == m(30)
+        @test Metrology.recorder_spans(dir) == [(m(3), m(6)), (m(9), m(15))]
+        @test Metrology.discarded_batches(dir) == 3
+    end
+    # A restart without a stream pair in the log: the span resumes at the
+    # restart instant.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(3), "RECORDER", "gap_start")
+        component_event(dir, m(6), "emitter", "down")
+        component_event(dir, m(10), "emitter", "restart")
+        TelemetryCore.log_tx_event(dir, m(27), "RECORDER", "gap_end")
+        @test Metrology.recorder_spans(dir) == [(m(3), m(6)), (m(10), m(27))]
+        @test Metrology.discarded_batches(dir) == 6
+    end
+    # A record of a run before 2.8.0: stall rows only, the run lasted to the
+    # mission end.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(20), "RECORDER", "gap_start")
+        component_event(dir, m(21), "emitter", "stalled")
+        component_event(dir, m(22), "emitter", "recovered")
+        @test Metrology.run_end(dir) == m(30)
+        @test Metrology.generation_end(dir) == m(30)
+        @test Metrology.recorder_spans(dir) == [(m(20), m(30))]
+        @test Metrology.discarded_batches(dir) == 3
+    end
+    # A failure, a restart and a stop at one instant: the batch completing at
+    # the failure is counted.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+        component_event(dir, m(16), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(10), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(16), "STREAM", "gap_end")
+        component_event(dir, m(16), "emitter", "restart")
+        component_event(dir, m(16), "emitter", "stop")
+        component_event(dir, m(16), "receiver", "stop")
+        @test Metrology.run_end(dir) == m(16)
+        @test Metrology.generation_end(dir) == m(16)
+        @test Metrology.recorder_spans(dir) == [(m(10), m(16))]
+        @test Metrology.discarded_batches(dir) == 2
+    end
+end
+
+# The recorder of 0.55 days is full from 07:10 and discards batches of 10 min.
+# The twin with a recorder of 14 days generates the same stream and discards
+# nothing, so the batches it generated and the first run did not are the
+# discarded ones. The HALT file appears before the emitter's turn at the
+# instant, or inside it, after its stop check: the emitter then generates the
+# segment due there and leaves at its next wakeup, 60 s later.
+@testset "Discarded batches of a halted run against a twin without overflow" begin
+    # The mission phase of Supervisor.execute_mission! on a clock held here; a
+    # watcher task touches HALT once the clock is at `halt_at`, at once or
+    # after one more yield (inside the emitter's turn).
+    function halted_run(root, capacity_days, halt_at, inside)
+        cfg = TelemetryCore.load_config(
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
+        )
+        cfg["simulation"]["initial_downtime_days"] = 0.5
+        cfg["telemetry"]["onboard_capacity_days"] = capacity_days
+        cfg["packet_loss"]["enabled"] = false
+        plan = Supervisor.mission_plan(
+            cfg;
+            run_id = "TEST_RUN_halt_twin_$(capacity_days)_pid$(getpid())",
+        )
+        run_dir = TelemetryCore.setup_run_dir(plan.run_id; cfg = plan.cfg, data_root = root)
+        physics = plan.physics
+        emitter_logger = Supervisor.CleanFileLogger(joinpath(run_dir, "emitter.log"), 10^9)
+        receiver_logger =
+            Supervisor.CleanFileLogger(joinpath(run_dir, "receiver.log"), 10^9)
+        hole_feed = TelemetryCore.HoleFeed(
+            run_dir,
+            plan.payload_origin,
+            physics.sample_rate,
+            TelemetryCore.points_per_batch(physics),
+        )
+        instrument, pending = with_logger(emitter_logger) do
+            Emitter.pre_populate(
+                Supervisor.build_instrument(physics, plan.payload_origin, plan.markers),
+                plan.start_sim,
+                run_dir;
+                batch_size = physics.batch_size,
+                markers = plan.markers,
+                generation_gaps = plan.generation_gaps,
+                onboard_capacity_batches = plan.onboard_capacity_batches,
+                hole_feed = hole_feed,
+                progress = false,
+            )
+        end
+        stop_flag = Threads.Atomic{Bool}(false)
+        horizon =
+            plan.start_sim +
+            Millisecond(round(Int, plan.mission_days * TelemetryCore.MS_PER_DAY))
+        clock = TelemetryCore.TickClock(plan.start_sim, horizon)
+        priority = Dict(
+            :emitter => TelemetryCore.EMITTER_PRIORITY,
+            :receiver => TelemetryCore.RECEIVER_PRIORITY,
+        )
+        spawners = Supervisor.component_spawners(
+            plan,
+            run_dir,
+            clock,
+            stop_flag,
+            instrument,
+            pending,
+            emitter_logger,
+            receiver_logger,
+            devnull;
+            spawn = (name, f) -> TelemetryCore.tick_spawn(clock, priority[name], f),
+            hole_feed = hole_feed,
+        )
+        watcher = @async begin
+            while clock.now_sim < halt_at
+                yield()
+            end
+            inside && yield()
+            touch(joinpath(run_dir, "HALT"))
+        end
+        Supervisor.supervise_ticks!(spawners, run_dir, clock, stop_flag, plan.supervision)
+        wait(watcher)
+        return run_dir, clock.now_sim
+    end
+    gen_count(run_dir) =
+        count(==("gen"), TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv")).Event)
+    for (halt_at, inside, discarded, stopped) in (
+        (DateTime(2035, 1, 1, 7, 20), false, 0, DateTime(2035, 1, 1, 7, 20)),
+        (DateTime(2035, 1, 1, 7, 20), true, 1, DateTime(2035, 1, 1, 7, 21)),
+        (DateTime(2035, 1, 1, 7, 23), false, 1, DateTime(2035, 1, 1, 7, 23)),
+        (DateTime(2035, 1, 1, 7, 23), true, 1, DateTime(2035, 1, 1, 7, 24)),
+        (DateTime(2035, 1, 1, 7, 30), false, 1, DateTime(2035, 1, 1, 7, 30)),
+        (DateTime(2035, 1, 1, 7, 30), true, 2, DateTime(2035, 1, 1, 7, 31)),
+    )
+        mktempdir() do root
+            small, t_small = with_logger(NullLogger()) do
+                halted_run(root, 0.55, halt_at, inside)
+            end
+            large, t_large = with_logger(NullLogger()) do
+                halted_run(root, 14.0, halt_at, inside)
+            end
+            @test t_small == t_large == stopped
+            @test gen_count(large) - gen_count(small) == discarded
+            @test Metrology.discarded_batches(small) == discarded
+            @test Metrology.discarded_batches(large) == 0
+            @test Metrology.run_end(small) == stopped
+            rows = TelemetryCore.read_table(joinpath(small, "component_events.csv"))
+            @test String.(rows.Component) == ["emitter", "receiver"]
+            @test all(==("stop"), rows.Event)
+            @test all(==(stopped), rows.SimTime)
+        end
+    end
 end
 
 @testset "Marker latency over data the recorder discarded" begin

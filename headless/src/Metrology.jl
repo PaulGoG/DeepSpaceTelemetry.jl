@@ -729,10 +729,12 @@ the whole batch content spans that each piece of the
 [`recorder_spans`](@ref) holds. A piece that ends at a clean end of
 generation ([`generation_end`](@ref): a `stop` row of the emitter, or the
 mission end) counts the batches whose content span ends before it: the
-batch whose content span ends there is not generated, nor one left
-incomplete. At an emitter failure the log does not tell whether the batch
-completing at that instant was discarded before the failure, and it is
-counted.
+emitter tests its stop condition once per clock instant, before generating,
+and so leaves at an instant whose segment it has not generated; a batch
+left incomplete is not counted either. A piece that ends at the instant of
+an emitter failure counts the batch completing there, since the log does
+not tell whether it was discarded before the failure, also when a restart
+and a stop follow at that instant.
 """
 function discarded_batches(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)
@@ -740,10 +742,10 @@ function discarded_batches(run_dir::String)
     batch_ms = round(Int, physics.batch_size * physics.segment_duration_sec * 1000)
     g_end = generation_end(run_dir)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
-    clean = isempty(emitter) || last(emitter)[2] != "down"
+    failures = DateTime[t for (t, event) in emitter if event == "down"]
     return sum(recorder_spans(run_dir); init = 0) do (start, stop)
         length_ms = (stop - start).value
-        stop == g_end && clean ? max(cld(length_ms, batch_ms) - 1, 0) :
+        stop == g_end && !(stop in failures) ? max(cld(length_ms, batch_ms) - 1, 0) :
         fld(length_ms, batch_ms)
     end
 end
