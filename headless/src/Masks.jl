@@ -13,6 +13,9 @@ using ..ChannelEffects
 using DataFrames: DataFrame, DataFrameRow, nrow
 using Dates: DateTime, Millisecond
 
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public gap_table
+
 """
     BatchStates
 

@@ -7,7 +7,7 @@ Notable changes to DeepSpaceTelemetry. The format follows
 ## [Unreleased]
 
 On the tick-clock runs of the twelve shipped scenarios the tables, the
-batches with their metadata, the session figures and the run records are
+batches with their metadata, the PNG session figures and the run records are
 byte-identical to those of 3.4.0, wall-clock and provenance entries apart;
 the mission summary of each changes, its time axis extended to the end of
 the run.
@@ -15,20 +15,26 @@ the run.
 ### Added
 - `Metrology.receiver_end`, the instant of the receiver's last lifecycle row
   when that row is `down` or `stop`, or `Metrology.run_end` otherwise.
+- `Metrology.record_end`, the last instant the record of a run reached.
+- The `data_root` keyword of `Supervisor.complete_run`, under which the run
+  ID is resolved.
 - `TelemetryCore.schedule_csv_path`, the resolution rule of
   `contacts.schedule_csv` (an absolute path, or one that exists relative to
   the working directory, else one under the package root), and
   `Supervisor.embed_schedule_csv!`, which reads the CSV and returns the
   configuration with its passes as `[[contacts.passes]]`, `schedule_csv`
-  emptied, and `schedule_csv_path` and `schedule_csv_sha256` under
-  `[provenance]`; the caller's dictionary is not changed.
+  emptied, and `schedule_csv_path`, `schedule_csv_bytes` and
+  `schedule_csv_sha256` under `[provenance]`. The function mutates its
+  argument; `mission_plan` copies the configuration first, so its caller's
+  dictionary is unchanged.
 - The driver entry points are declared `public` and versioned with the file
   contract, beside `RunAdapter`: `TelemetryCore.load_config`,
   `tick_configuration`, `validate_config`, `run_directory`, `DATA_ROOT`;
   `Supervisor.run_mission`, `complete_run`, `figure_backend_loaded`;
-  `Sweeps.run_sweep`; `Export.export_hdf5`, `hdf5_available`;
-  `Publication.export_publication_figures`; `Metrology.run_end`,
-  `generation_end`, `receiver_end`, `discarded_batches`.
+  `Sweeps.run_sweep`, `summarize_run`; `Masks.gap_table`; `Export.export_hdf5`,
+  `hdf5_available`; `Publication.export_publication_figures`;
+  `Metrology.run_end`, `record_end`, `generation_end`, `receiver_end`,
+  `discarded_batches`.
 
 ### Changed
 - The default data root of a copy installed by Pkg, whose package directory
@@ -57,14 +63,26 @@ the run.
   the last row of the profile, which is change-driven: on a halted run (the
   recorder full from 07:10, stopped at 07:27) it cut 17 min and the whole
   overflow off the figure, and on a complete run it precedes the end of the
-  mission by the last quiet interval, up to a batch period. The profile on
-  disk is unchanged.
+  mission by the last quiet interval: on the shipped scenarios at most one
+  batch period (10 min, or 2 h for the 2400 s segments), longer wherever the
+  counters stay constant, as with a full recorder out of contact or in a
+  scheduled generation gap. The profile on disk is unchanged. The figures of
+  a run made before 3.4.0 end at the last profile row, and recorder spans of
+  zero length are not drawn.
+- `Metrology.run_end` ends an interrupted run (`RUN_ABORTED`, or
+  `RUN_ACTIVE` without `RUN_POSTPROCESSING`) at `Metrology.record_end`, and
+  `generation_end` falls back to `run_end`, so that the count of discarded
+  batches, `Due`, the censoring and the figures of a run killed in its
+  mission phase stop where its record stops; 3.4.0 took the nominal mission
+  end. `Supervisor.complete_run` marks an ended mission phase with
+  `RUN_POSTPROCESSING` during its post-processing.
 - A configuration whose `sample_rate × segment_duration_sec` is not an
-  integer (to 10⁻⁹) is refused with a `[CONFIG]` error. 3.4.0 warned and ran
-  it with rounded segments, so that the row tables (`masks/gaps.csv`,
-  `holes.csv`, `label_spans.csv`) and the `payload_row` stamps did not match
-  the payload. The comments of the configuration files state the bound; every
-  shipped scenario satisfies it.
+  integer (to 10⁻⁹) is refused with a `[CONFIG]` error, a defect fix under
+  Design Principle 5 as amended: such a run could not honour the row
+  contract. 3.4.0 warned and ran it with rounded segments, so that the row
+  tables (`masks/gaps.csv`, `holes.csv`, `label_spans.csv`) and the
+  `payload_row` stamps did not match the payload. The comments of the
+  configuration files state the bound; every shipped scenario satisfies it.
 
 ## [3.4.0] - 2026-12-01
 

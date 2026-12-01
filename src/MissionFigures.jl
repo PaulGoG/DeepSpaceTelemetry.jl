@@ -63,9 +63,9 @@ struct PlotContext
     vis_model::TelemetryCore.VisibilityModel
     link_model::ChannelEffects.LinkModel
     disruption_spans::Vector{NTuple{3,Float64}} # (blackout start, blackout end, recovery end)
-    outage_spans::Vector{NTuple{2,Float64}}     # component down → restart (or mission end)
+    outage_spans::Vector{NTuple{2,Float64}}     # component down → restart (or run end)
     scheduled_gap_spans::Vector{NTuple{2,Float64}} # SCHEDULED gap_start → gap_end
-    recorder_spans::Vector{NTuple{2,Float64}}   # RECORDER gap_start → gap_end (or mission end)
+    recorder_spans::Vector{NTuple{2,Float64}}   # RECORDER gap_start → gap_end (or generation end)
     recorder_capacity::Float64                  # batches; NaN when never reached
     low_latency_spans::Vector{NTuple{2,Float64}} # low-latency periods, scheduled and triggered
     marker_times::Vector{Float64}               # declared event markers [h since t_start]
@@ -151,7 +151,7 @@ end
 
 Component-outage windows from the supervisor's `component_events.csv`: each
 `down` opens a window closed by the next `restart` of the same component,
-or by the mission end `x_end` [h]. Empty when the record is absent.
+or by the end of the run `x_end` [h]. Empty when the record is absent.
 """
 function component_outage_spans(run_dir::String, t_start::DateTime, x_end::Float64)
     spans = NTuple{2,Float64}[]
@@ -197,7 +197,9 @@ last row at it, never beyond the end of the run. Open recorder overflows close
 at the end of generation ([`Metrology.generation_end`](@ref)), the other open
 spans at the end of the run. The profile on disk is not changed. When the end
 of the run cannot be determined from the run directory, the figures end at the
-last metrics row, with a warning.
+last metrics row, with a warning. A run whose snapshot records a producer
+version below 3.4.0 (`provenance.platform.package_version`), which writes no
+`stop` rows, ends at the last metrics row without a warning, as in 3.4.0.
 """
 function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
     vis_model = TelemetryCore.visibility_model(cfg)
@@ -216,18 +218,26 @@ function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
     sim_start === nothing &&
         @warn "[POST] start_sim_time \"$start_text\" of the run snapshot is not an ISO-8601 datetime; anchoring the time axis at the first metrics row."
     t_start = something(sim_start, df.SimTime[1])
-    t_run, t_gen, t_rec = try
-        (
-            Metrology.run_end(run_dir),
-            Metrology.generation_end(run_dir),
-            Metrology.receiver_end(run_dir),
-        )
-    catch e
-        e isa InterruptException && rethrow()
-        @warn "[POST] The end of the run could not be determined from the run directory; the figures end at the last metrics row." exception =
-            e
-        t_last = DateTime(df.SimTime[end])
+    provenance = get(cfg, "provenance", Dict{String,Any}())
+    platform = get(provenance, "platform", Dict{String,Any}())
+    producer = tryparse(VersionNumber, string(get(platform, "package_version", "")))
+    t_last = DateTime(df.SimTime[end])
+    t_run, t_gen, t_rec = if producer !== nothing && producer < v"3.4.0"
+        # No stop rows before 3.4.0: the axis ends at the last metrics row.
         (t_last, t_last, t_last)
+    else
+        try
+            (
+                Metrology.run_end(run_dir),
+                Metrology.generation_end(run_dir),
+                Metrology.receiver_end(run_dir),
+            )
+        catch e
+            e isa InterruptException && rethrow()
+            @warn "[POST] The end of the run could not be determined from the run directory; the figures end at the last metrics row." exception =
+                e
+            (t_last, t_last, t_last)
+        end
     end
     # Hold row: the last recorded values stand until the receiver's record ends.
     frame = df
@@ -256,6 +266,7 @@ function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
         min(hours_since(t_gen, t_start), x_end),
         "RECORDER",
     )
+    filter!(s -> s[1] < s[2], recorder_spans)
     recorder_capacity =
         isempty(recorder_spans) ? NaN :
         try

@@ -21,7 +21,7 @@ using Dates: DateTime, Millisecond
 
 # Entry points for a consumer of a run that stopped early, versioned with the file
 # contract (Design Principles).
-public run_end, generation_end, receiver_end, discarded_batches
+public record_end, run_end, generation_end, receiver_end, discarded_batches
 
 """
     quantile_sorted(values::AbstractVector{<:Real}, p::Real) -> Float64
@@ -604,14 +604,71 @@ function lifecycle_rows(events::DataFrame, component::String)
 end
 
 """
+    record_end(run_dir::String) -> DateTime
+
+The last instant the record of the run reached, the end of a run whose
+process was interrupted: the latest `SimTime` of `mission_profile.csv`, of
+the `gen` and `tx` rows of `events_tx.csv` (its gap and marker rows carry
+content instants, which can lie ahead of the clock), of `events_rx.csv` and
+of `component_events.csv`, and the latest `DeclaredAt` of `holes.csv`, each
+file read when present and not empty. The result is at most the nominal
+mission end (`TelemetryCore.mission_end` of the configuration snapshot); it
+is the mission epoch (`TelemetryCore.mission_epoch`) when the record holds
+no instant.
+"""
+function record_end(run_dir::String)
+    cfg = TelemetryCore.load_run_config(run_dir)
+    instants = DateTime[]
+    # The instants of `column`, on the rows whose Event is in `events` (every
+    # row when `events` is empty).
+    function collect_instants!(table::DataFrame, column::Symbol, events::Vector{String})
+        hasproperty(table, column) || return nothing
+        (isempty(events) || hasproperty(table, :Event)) || return nothing
+        for (i, t) in enumerate(table[!, column])
+            ismissing(t) && continue
+            if !isempty(events)
+                event = table.Event[i]
+                (!ismissing(event) && String(event) in events) || continue
+            end
+            push!(instants, DateTime(t))
+        end
+        return nothing
+    end
+    for (name, column, events) in (
+        ("mission_profile.csv", :SimTime, String[]),
+        ("events_tx.csv", :SimTime, ["gen", "tx"]),
+        ("events_rx.csv", :SimTime, String[]),
+        ("holes.csv", :DeclaredAt, String[]),
+    )
+        path = joinpath(run_dir, name)
+        (isfile(path) && filesize(path) > 0) || continue
+        collect_instants!(TelemetryCore.read_table(path), column, events)
+    end
+    collect_instants!(component_events(run_dir), :SimTime, String[])
+    isempty(instants) && return TelemetryCore.mission_epoch(cfg)
+    return min(maximum(instants), TelemetryCore.mission_end(cfg))
+end
+
+# Whether the process of a run was interrupted: RUN_ABORTED (settled by
+# Supervisor.complete_run), or RUN_ACTIVE without RUN_POSTPROCESSING (killed in
+# the mission phase and not settled, or still live).
+interrupted(run_dir::String) =
+    isfile(joinpath(run_dir, "RUN_ABORTED")) || (
+        isfile(joinpath(run_dir, "RUN_ACTIVE")) &&
+        !isfile(joinpath(run_dir, "RUN_POSTPROCESSING"))
+    )
+
+"""
     run_end(run_dir::String) -> DateTime
 
 The instant the mission clock of a run stopped: the latest `SimTime` of the
 `stop` rows of `component_events.csv`; without one, the later of the last
-rows of the emitter and the receiver when both are `down`; otherwise the
-nominal mission end (`TelemetryCore.mission_end` of the configuration
-snapshot). A run whose process was killed leaves no `stop` row and is taken
-at the nominal end; runs made before 3.4.0 hold no `stop` rows.
+rows of the emitter and the receiver when both are `down`; otherwise, for a
+run whose process was interrupted (settled by `Supervisor.complete_run` as
+`RUN_ABORTED`, or still active without `RUN_POSTPROCESSING`), the last
+instant of its record ([`record_end`](@ref)); otherwise the nominal mission
+end (`TelemetryCore.mission_end` of the configuration snapshot). Runs made
+before 3.4.0 hold no `stop` rows.
 """
 function run_end(run_dir::String)
     events = component_events(run_dir)
@@ -625,6 +682,7 @@ function run_end(run_dir::String)
        last(receiver)[2] == "down"
         return max(last(emitter)[1], last(receiver)[1])
     end
+    interrupted(run_dir) && return record_end(run_dir)
     return TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
 end
 
@@ -633,12 +691,12 @@ end
 
 The instant the emitter stopped generating: the `SimTime` of its last row
 in `component_events.csv` when that row is `down` or `stop`; otherwise (no
-row, or a restart) the nominal mission end.
+row, or a restart) the end of the run ([`run_end`](@ref)).
 """
 function generation_end(run_dir::String)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
     !isempty(emitter) && last(emitter)[2] in ("down", "stop") && return last(emitter)[1]
-    return TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+    return run_end(run_dir)
 end
 
 """

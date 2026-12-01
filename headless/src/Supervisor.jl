@@ -255,20 +255,28 @@ end
 """
     embed_schedule_csv!(cfg::AbstractDict) -> AbstractDict
 
-Replaces a `contacts.schedule_csv` of `cfg` by the passes it lists. The
-run's snapshot then holds the passes it used as `[[contacts.passes]]`
-(`start` as read, `duration_hours`, in file order), `schedule_csv` emptied,
-and under `[provenance]` the resolved path (`schedule_csv_path`) and the
-SHA-256 of the file (`schedule_csv_sha256`); post-processing and readers
-use the passes of the run, and the configuration hash identifies the pass
-list. `cfg["contacts"]` is replaced by a copy, so a `contacts` table shared
-with the caller is not mutated; `cfg["provenance"]` must exist. Without a
-schedule CSV, `cfg` is returned unchanged.
+Replaces a `contacts.schedule_csv` of `cfg` by the passes it lists; the
+function mutates its argument (`mission_plan` copies the configuration
+first). The file is validated first (`TelemetryCore.contacts_settings`: a
+`[CONFIG]` error for a file it cannot read). The run's snapshot then holds
+the passes it used as `[[contacts.passes]]` (`start` as read,
+`duration_hours`, in file order), `schedule_csv` emptied, and under
+`[provenance]`, created when absent, the absolute path of the file
+(`schedule_csv_path`), its size in bytes (`schedule_csv_bytes`) and its
+SHA-256 (`schedule_csv_sha256`); post-processing and readers use the passes
+of the run, and the configuration hash identifies the pass list.
+`cfg["contacts"]` is replaced by a copy, so a `contacts` table shared with
+the caller is not mutated. Without a schedule CSV, `cfg` is returned
+unchanged.
 """
 function embed_schedule_csv!(cfg::AbstractDict)
     name = get(get(cfg, "contacts", Dict{String,Any}()), "schedule_csv", "")
     (name isa AbstractString && !isempty(name)) || return cfg
-    path = TelemetryCore.schedule_csv_path(name)
+    TelemetryCore.contacts_settings(cfg)
+    section = get!(cfg, "provenance", Dict{String,Any}())
+    prov = section isa Dict{String,Any} ? section : Dict{String,Any}(section)
+    cfg["provenance"] = prov
+    path = abspath(TelemetryCore.schedule_csv_path(name))
     header = strip.(split(readline(path), ','))
     table =
         "Start" in header ?
@@ -284,8 +292,9 @@ function embed_schedule_csv!(cfg::AbstractDict)
         Dict{String,Any}(cfg["contacts"]),
         Dict{String,Any}("passes" => passes, "schedule_csv" => ""),
     )
-    cfg["provenance"]["schedule_csv_path"] = path
-    cfg["provenance"]["schedule_csv_sha256"] = bytes2hex(sha256(read(path)))
+    prov["schedule_csv_path"] = path
+    prov["schedule_csv_bytes"] = filesize(path)
+    prov["schedule_csv_sha256"] = bytes2hex(sha256(read(path)))
     return cfg
 end
 
@@ -965,18 +974,23 @@ function mission_ended(run_dir::String, anchor)
 end
 
 """
-    complete_run(run_id::AbstractString; force = false, orig_stdout = stdout) -> String
+    complete_run(run_id::AbstractString; force = false, orig_stdout = stdout,
+                 data_root = TelemetryCore.DATA_ROOT[]) -> String
 
 Completes a stranded run: a run directory that holds `RUN_ACTIVE` and neither
 `RUN_COMPLETE` nor `RUN_ABORTED` because its supervisor process was killed.
-The post-processing is run again from the data on disk ([`post_process!`](@ref),
-with the settings of the run's own snapshot) and the sentinels are settled:
-`RUN_COMPLETE` when the mission phase had ended, `RUN_ABORTED` when the
-process died before the end of its mission and the record is truncated. The
-mission phase counts as ended when `RUN_POSTPROCESSING` is present or,
-failing that, when [`mission_ended`](@ref) holds for `clock_anchor.toml`:
-the metrics profile reaches the horizon (or, for a wall anchor written
-before 2.8.0, the wall deadline) within its tolerance.
+The run ID is resolved under `data_root`. The post-processing is run again
+from the data on disk ([`post_process!`](@ref), with the settings of the
+run's own snapshot) and the sentinels are settled: `RUN_COMPLETE` when the
+mission phase had ended, `RUN_ABORTED` when the process died before the end
+of its mission and the record is truncated. The mission phase counts as
+ended when `RUN_POSTPROCESSING` is present or, failing that, when
+[`mission_ended`](@ref) holds for `clock_anchor.toml`: the metrics profile
+reaches the horizon (or, for a wall anchor written before 2.8.0, the wall
+deadline) within its tolerance. An ended mission phase is marked with
+`RUN_POSTPROCESSING` during the post-processing, as [`run_mission`](@ref)
+does; an interrupted one is post-processed without it, so that the
+metrology ends it at the last instant of its record (`Metrology.run_end`).
 
 Refuses, with an `ArgumentError`, a directory that is not stranded, a paced
 run whose nominal wall deadline (`deadline_wall`) has not passed, and,
@@ -984,8 +998,13 @@ unless `force` is set, a directory written to within the last
 [`STRANDED_IDLE_SEC`](@ref) seconds, where a supervisor may still be
 post-processing. Returns the run directory.
 """
-function complete_run(run_id::AbstractString; force::Bool = false, orig_stdout::IO = stdout)
-    run_dir = TelemetryCore.run_directory(String(run_id))
+function complete_run(
+    run_id::AbstractString;
+    force::Bool = false,
+    orig_stdout::IO = stdout,
+    data_root::AbstractString = TelemetryCore.DATA_ROOT[],
+)
+    run_dir = TelemetryCore.run_directory(String(run_id), String(data_root))
     isdir(run_dir) || throw(ArgumentError("[RUN] No run directory $run_dir."))
     sentinel(name) = joinpath(run_dir, name)
     stranded =
@@ -1029,6 +1048,7 @@ function complete_run(run_id::AbstractString; force::Bool = false, orig_stdout::
         )
     end
     ended = isfile(sentinel("RUN_POSTPROCESSING")) || mission_ended(run_dir, anchor)
+    ended && touch(sentinel("RUN_POSTPROCESSING"))
     cfg = TelemetryCore.load_run_config(run_dir)
     plan = post_processing_plan(cfg)
     with_supervisor_log(run_dir, plan.retention.log_rotate_bytes; append = true) do

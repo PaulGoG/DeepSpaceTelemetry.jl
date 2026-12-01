@@ -672,13 +672,70 @@ end
         @test plan.cfg["provenance"]["schedule_csv_path"] == csv_path
         @test plan.cfg["provenance"]["schedule_csv_sha256"] ==
               bytes2hex(TelemetryCore.SHA.sha256(read(csv_path)))
+        @test isabspath(plan.cfg["provenance"]["schedule_csv_path"])
+        @test plan.cfg["provenance"]["schedule_csv_bytes"] == filesize(csv_path)
         @test cfg["contacts"] == Dict{String,Any}("schedule_csv" => csv_path)
         @test TelemetryCore.visibility_model(plan.cfg).schedule ==
               TelemetryCore.visibility_model(cfg).schedule
+
+        # The snapshot written to disk reads back to the same two passes.
+        mktempdir() do root
+            run_dir = TelemetryCore.setup_run_dir(
+                "SCHEDULE_ROUND_TRIP";
+                cfg = plan.cfg,
+                data_root = root,
+            )
+            snapshot = TelemetryCore.load_run_config(run_dir)
+            @test length(TelemetryCore.visibility_model(snapshot).schedule) == 2
+            @test TelemetryCore.visibility_model(snapshot).schedule ==
+                  TelemetryCore.visibility_model(cfg).schedule
+        end
+
+        # A file the contacts reader refuses is refused before the run.
+        bad_path = joinpath(dir, "bad_passes.csv")
+        write(bad_path, "Start\n2035-01-01T08:00:00\n")
+        bad = valid_test_cfg()
+        bad["contacts"] = Dict{String,Any}("schedule_csv" => bad_path)
+        @test_throws ArgumentError Supervisor.embed_schedule_csv!(bad)
 
         plain = with_logger(NullLogger()) do
             Supervisor.mission_plan(valid_test_cfg())
         end
         @test !haskey(plain.cfg["provenance"], "schedule_csv_sha256")
+    end
+end
+
+@testset "Completing a stranded run under another data root" begin
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_other_root_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test startswith(run_dir, root)
+        # The sentinels of a supervisor killed during post-processing.
+        rm(joinpath(run_dir, "RUN_COMPLETE"); force = true)
+        touch(joinpath(run_dir, "RUN_ACTIVE"))
+        touch(joinpath(run_dir, "RUN_POSTPROCESSING"))
+        with_logger(NullLogger()) do
+            Supervisor.complete_run(
+                run_id;
+                force = true,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+        end
+        @test count(isfile, joinpath.(run_dir, ["RUN_COMPLETE", "RUN_ABORTED"])) == 1
+        @test !isfile(joinpath(run_dir, "RUN_ACTIVE"))
     end
 end

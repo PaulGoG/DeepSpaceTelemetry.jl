@@ -5,8 +5,8 @@
 Since 3.0 the package is in maintenance. Patch releases fix defects and
 keep the dependencies current; minor releases add to the surface below
 without changing what is there. The file contract, the configuration
-schema, the entry-point scripts and `RunAdapter` stay backward compatible
-within 3.x ([Design Principles](@ref)). Anything removed from that surface
+schema, the entry-point scripts and `RunAdapter` and, since 3.5.0, the
+driver entry points declared public stay backward compatible within 3.x ([Design Principles](@ref)). Anything removed from that surface
 first warns through at least one minor release, as everything 3.0 removed
 did in 2.11. Where the contract records a writer's deviation from it, the
 correction comes in a minor release if it changes what a consumer reads
@@ -22,20 +22,23 @@ run's `descriptor.toml` where a run is involved.
 ## From 3.4 to 3.5
 
 The configuration schema and the arguments of the scripts are unchanged; the
-versioned surface grows by the driver entry points of the last row. A
+versioned surface grows by the driver entry points of the third row. A
 configuration of 3.4 runs as it is, unless `sample_rate × segment_duration_sec`
-is not an integer, which is refused:
+is not an integer, which is refused, a defect fix under the
+[Design Principles](@ref), since such a run could not honour the row
+contract:
 
 | 3.4 | 3.5 |
 |---|---|
-| the mission summary and the session figures end the axis at the last row of the metrics profile: on a halted run (the recorder full from 07:10, stopped at 07:27) 17 min and the whole overflow are cut off, and on a complete run the last row precedes the end of the mission by the last quiet interval, up to a batch period | the axis reaches the end of the run, `Metrology.run_end`; the counters are held at their last values to the end of the receiver's record, `Metrology.receiver_end` (new); open spans close at the end of the run, an open recorder overflow at the end of generation; the profile on disk is unchanged |
+| the mission summary and the session figures end the axis at the last row of the metrics profile: on a halted run (the recorder full from 07:10, stopped at 07:27) 17 min and the whole overflow are cut off, and on a complete run the last row precedes the end of the mission by the last quiet interval: on the shipped scenarios at most one batch period (10 min, or 2 h for the 2400 s segments), longer wherever the counters stay constant, as with a full recorder out of contact or in a scheduled generation gap | the axis reaches the end of the run, `Metrology.run_end`; the counters are held at their last values to the end of the receiver's record, `Metrology.receiver_end` (new); open spans close at the end of the run, an open recorder overflow at the end of generation; the profile on disk is unchanged; a run made before 3.4.0 keeps its axis at the last profile row; an interrupted run (settled by `Supervisor.complete_run` as `RUN_ABORTED`) ends at the last instant of its record, `Metrology.record_end` (new) |
 | a `sample_rate × segment_duration_sec` that is not an integer: a warning, and a run with rounded segments, whose row tables (`masks/gaps.csv`, `holes.csv`, `label_spans.csv`) and `payload_row` stamps do not match the payload | refused before the run with a `[CONFIG]` error (to 10⁻⁹); the comments of the configuration files state the bound |
-| the driver functions are implementation | `TelemetryCore.load_config`, `tick_configuration`, `validate_config`, `run_directory`, `DATA_ROOT`; `Supervisor.run_mission`, `complete_run`, `figure_backend_loaded`; `Sweeps.run_sweep`; `Export.export_hdf5`, `hdf5_available`; `Publication.export_publication_figures`; `Metrology.run_end`, `generation_end`, `receiver_end`, `discarded_batches` are `public` and versioned with the file contract |
+| the driver functions are implementation | `TelemetryCore.load_config`, `tick_configuration`, `validate_config`, `run_directory`, `DATA_ROOT`; `Supervisor.run_mission`, `complete_run`, `figure_backend_loaded`; `Sweeps.run_sweep`, `summarize_run`; `Masks.gap_table`; `Export.export_hdf5`, `hdf5_available`; `Publication.export_publication_figures`; `Metrology.run_end`, `record_end`, `generation_end`, `receiver_end`, `discarded_batches` are `public` and versioned with the file contract |
 | a copy installed by Pkg writes runs under its package directory in the depot and warns; `Pkg.gc` removes them with the version | the default data root is `<first depot>/deepspacetelemetry/data`, outside the package directory, the same for every version and for an installed reader; `DEEPSPACETELEMETRY_DATA` and the `data_root` keyword override it; a checkout keeps `data/` of the clone |
-| a run with `contacts.schedule_csv` keeps the key in its snapshot, and post-processing and readers read the file as it is later | `config_snapshot.toml` holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order), `contacts.schedule_csv` emptied, and `provenance.schedule_csv_path` and `provenance.schedule_csv_sha256`; post-processing and readers use the passes of the run, and `provenance.config_sha256` identifies the pass list; new helpers `TelemetryCore.schedule_csv_path` and `Supervisor.embed_schedule_csv!` |
+| a run with `contacts.schedule_csv` keeps the key in its snapshot, and post-processing and readers read the file as it is later | `config_snapshot.toml` holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order), `contacts.schedule_csv` emptied, and `provenance.schedule_csv_path` (the absolute path), `provenance.schedule_csv_bytes` and `provenance.schedule_csv_sha256`; post-processing and readers use the passes of the run, and `provenance.config_sha256` identifies the pass list; new helpers `TelemetryCore.schedule_csv_path` and `Supervisor.embed_schedule_csv!` |
+| `Supervisor.complete_run` resolves the run ID under the default data root and leaves the sentinels of an ended mission phase as they are | `Supervisor.complete_run` gains the `data_root` keyword and marks an ended mission phase with `RUN_POSTPROCESSING` while it post-processes |
 
 On the tick-clock runs of the twelve shipped scenarios the tables and the
-session figures are byte-identical to those of 3.4.0; the mission summary
+PNG session figures are byte-identical to those of 3.4.0; the mission summary
 of each changes by the extension of its time axis.
 
 ## From 3.3 to 3.4

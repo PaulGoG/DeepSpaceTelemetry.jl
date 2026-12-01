@@ -401,22 +401,19 @@ end
     # counters held to the end of the receiver's record.
     t0 = DateTime(2035, 1, 1, 6)
     m(k) = t0 + Minute(k)
-    function fixture(dir, rows)
+    function fixture(dir, rows; extra = "")
         open(joinpath(dir, "config_snapshot.toml"), "w") do io
-            write(
-                io,
-                """
-                [simulation]
-                speed_up = 60.0
-                start_sim_time = "2035-01-01T06:00:00"
-                mission_wall_seconds = 30.0
-                [physics]
-                data_source = "synthetic"
-                sample_rate = 4.0
-                segment_duration_sec = 60.0
-                batch_size = 3
-                """,
-            )
+            write(io, """
+                      [simulation]
+                      speed_up = 60.0
+                      start_sim_time = "2035-01-01T06:00:00"
+                      mission_wall_seconds = 30.0
+                      [physics]
+                      data_source = "synthetic"
+                      sample_rate = 4.0
+                      segment_duration_sec = 60.0
+                      batch_size = 3
+                      """ * extra)
         end
         for (k, onboard) in rows
             TelemetryCore.save_metrics(
@@ -498,6 +495,71 @@ end
         ctx, _ = context(fixture(dir, [(0, 5), (10, 7), (30, 7)]))
         @test size(ctx.df, 1) == 3
         @test ctx.x_end ≈ 0.5
+    end
+
+    # Interrupted run: the end is the last instant the record reached; a
+    # content instant ahead of the clock (a gap end) does not count.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_tx_event(dir, m(12), "LIVE_batch_1", "gen")
+        TelemetryCore.log_rx_event(dir, m(11), "ARCH_batch_0", "ingested", 0)
+        TelemetryCore.log_tx_event(dir, m(25), "SCHEDULED", "gap_end")
+        @test Metrology.record_end(dir) == m(12)
+        @test Metrology.run_end(dir) == m(12)
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 12 / 60
+        @test ctx.df.SimTime[end] == m(12)
+        rm(joinpath(dir, "RUN_ACTIVE"))
+        touch(joinpath(dir, "RUN_ABORTED"))
+        @test Metrology.run_end(dir) == m(12)
+        rm(joinpath(dir, "RUN_ABORTED"))
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        touch(joinpath(dir, "RUN_POSTPROCESSING"))
+        @test Metrology.run_end(dir) == m(30)
+    end
+
+    # Producer before 3.4.0: no stop rows exist, the axis ends at the last
+    # profile row.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)]; extra = """
+                                        [provenance.platform]
+                                        package_version = "3.3.2"
+                                        """)
+        touch(joinpath(dir, "RUN_COMPLETE"))
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 10 / 60
+        @test size(ctx.df, 1) == 2
+    end
+
+    # A recorder overflow opening after the stop is no span.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        TelemetryCore.log_tx_event(dir, m(20), "RECORDER", "gap_start")
+        for component in ("emitter", "receiver")
+            component_event(dir, 15, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test isempty(ctx.recorder_spans)
+    end
+
+    # A one-row profile still gains its hold row.
+    mktempdir() do dir
+        fixture(dir, [(0, 5)])
+        for component in ("emitter", "receiver")
+            component_event(dir, 5, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test size(ctx.df, 1) == 2
+        @test ctx.df.SimTime[end] == m(5)
+    end
+
+    # A receiver that restarted ends with the run.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 8, "receiver", "down")
+        component_event(dir, 9, "receiver", "restart")
+        @test Metrology.receiver_end(dir) == Metrology.run_end(dir) == m(30)
     end
 
     # The summary renders from the extended frame.

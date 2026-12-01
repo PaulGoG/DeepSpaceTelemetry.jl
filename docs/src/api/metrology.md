@@ -11,6 +11,7 @@ DeepSpaceTelemetry.Metrology.alert_latency_table
 DeepSpaceTelemetry.Metrology.delivery_delay_table
 DeepSpaceTelemetry.Metrology.delivery_compliance
 DeepSpaceTelemetry.Metrology.km_quantile
+DeepSpaceTelemetry.Metrology.record_end
 DeepSpaceTelemetry.Metrology.run_end
 DeepSpaceTelemetry.Metrology.generation_end
 DeepSpaceTelemetry.Metrology.receiver_end
