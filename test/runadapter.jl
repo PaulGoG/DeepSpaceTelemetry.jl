@@ -232,6 +232,10 @@
         mktempdir() do tmp
             torn_dir = joinpath(tmp, basename(run_dir))
             cp(run_dir, torn_dir)
+            # The copy is an active run: its last line is being written.
+            rm(joinpath(torn_dir, "RUN_COMPLETE"); force = true)
+            rm(joinpath(torn_dir, "RUN_ABORTED"); force = true)
+            touch(joinpath(torn_dir, "RUN_ACTIVE"))
             torn = RunAdapter.open_run(torn_dir)
             last_row = split(readlines(joinpath(torn_dir, "events_rx.csv"))[end], ',')
             for fragment in (
@@ -314,7 +318,7 @@
                 @test length(warned(ended)) == 1
                 cursor = RunAdapter.FeedCursor(ended, :arrivals)
                 @test length(warned(cursor)) == 1
-                @test cursor.offset == filesize(rx_path)
+                @test cursor.offset == filesize(rx_path) - ncodeunits(tail)
                 @test isempty(quiet(cursor))
             end
             # Ended run: a header alone, without newline, holds no row.
@@ -332,6 +336,38 @@
             write(holes_path, hole_header * "\n" * hole_row * "2035-01-01T06:03")
             holes = @test_logs (:warn, r"incomplete row") RunAdapter.declared_holes(ended)
             @test isempty(holes)
+            # Sentinel between two calls: the unterminated last row of an
+            # active run is read once the run has ended.
+            live = open_with("RUN_ACTIVE")
+            write(rx_path, header * "\n" * row1 * "\n" * row2)
+            cursor = RunAdapter.FeedCursor(live, :arrivals)
+            @test length(quiet(cursor)) == 1
+            ended = open_with("RUN_COMPLETE")
+            late = quiet(cursor)
+            @test length(late) == 1 && late[1].batch == "LIVE_batch_2"
+            @test cursor.offset == filesize(rx_path)
+            # Ended run: CRLF line ends, last row without line end.
+            write(rx_path, header * "\r\n" * row1 * "\r\n" * row2)
+            crlf = quiet(ended)
+            @test length(crlf) == 2
+            @test crlf[2].batch == "LIVE_batch_2" && crlf[2].attempt == 0
+            # Ended run: a malformed instant in the first column is incomplete.
+            malformed = "2035-01-01T06:0,LIVE_batch_2,ingested,0"
+            write(rx_path, header * "\n" * row1 * "\n" * malformed)
+            @test length(warned(ended)) == 1
+            # A row completed after the sentinel is read by the cursor that
+            # left it out.
+            write(rx_path, header * "\n" * row1 * "\n" * "2035-01-01T06:08:00.0,LIVE_ba")
+            cursor = RunAdapter.FeedCursor(ended, :arrivals)
+            @test length(warned(cursor)) == 1
+            open(io -> write(io, "tch_2,ingested,0\n"), rx_path, "a")
+            completed = quiet(cursor)
+            @test length(completed) == 1
+            @test completed[1].batch == "LIVE_batch_2" &&
+                  completed[1].event === :ingested &&
+                  completed[1].sim_time == DateTime(2035, 1, 1, 6, 8) &&
+                  completed[1].attempt == 0
+            @test cursor.offset == filesize(rx_path)
         end
         # The descriptor names the run, the producer, and the products with
         # their hashes.

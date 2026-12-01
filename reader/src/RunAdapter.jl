@@ -676,15 +676,20 @@ declared_hole(r) = Hole(
 
 A position in one of the append-only feeds of a run, `:arrivals`
 (`events_rx.csv`) or `:holes` (`holes.csv`): the byte offset past the last
-complete line consumed and the count of rows read. Each call of
+complete line consumed, or past a complete last line without newline on a run
+that has ended, and the count of rows read. Each call of
 [`arrival_events`](@ref) or [`declared_holes`](@ref) on the cursor reads
 only the bytes appended since the previous call, so following a feed costs
 O(new rows) per poll, where the `after` forms re-read the whole file. A
 line still being written (no terminating newline yet) is left for the next
 call. Once the run has ended (`RUN_COMPLETE` or `RUN_ABORTED`, read before
 the feed) no line is being written: a last line without newline is read when
-it is a complete row of the feed, and left out with a warning when it is not.
-No file handle is held between calls, and an absent file yields no
+it is a complete row of the feed. An incomplete last line is left out with a
+warning, once per size of the file, and stays ahead of the cursor, so that it
+is read if the producer completes it later (post-processing run again on an
+ended run appends to `holes.csv`). The field `reported` holds the size of the
+file, in bytes, at which an incomplete last line was last reported (`-1` for
+none). No file handle is held between calls, and an absent file yields no
 rows until it appears.
 
 The run state is read before the feed, so the rows appended just ahead of
@@ -708,7 +713,11 @@ mutable struct FeedCursor
     header::String
     offset::Int
     rows::Int
+    reported::Int
 end
+
+FeedCursor(path::String, feed::Symbol, header::String, offset::Int, rows::Int) =
+    FeedCursor(path, feed, header, offset, rows, -1)
 
 const FEED_FILES = (arrivals = "events_rx.csv", holes = "holes.csv")
 
@@ -754,7 +763,9 @@ check_feed(cursor::FeedCursor, feed::Symbol) =
 # the cursor moves past them. The first complete line is the header. On a run
 # that has ended (sentinel read before the feed) no line is being written: a
 # last line without newline is read when it is a complete row, and left out
-# with a warning when it is not; the cursor then moves to the end of the file.
+# with a warning (once per size of the file) when it is not. An incomplete last
+# line stays ahead of the cursor, so that it is read if the producer completes
+# it later (post-processing run again on an ended run appends to `holes.csv`).
 function next_rows!(cursor::FeedCursor)
     isfile(cursor.path) || return DataFrame()
     dir = dirname(cursor.path)
@@ -783,27 +794,32 @@ function next_rows!(cursor::FeedCursor)
         cursor.rows += nrow(table)
         return table
     end
+    size_read = cursor.offset + length(bytes)
     line = rstrip(String(open_line), '\r')
     start = 1
     if isempty(cursor.header)
         if stop === nothing
             # A single line without newline: the header alone.
             cursor.header = line
-            cursor.offset += length(bytes)
+            cursor.offset = size_read
             return DataFrame()
         end
         eol = findfirst(==(UInt8('\n')), bytes)::Int
         cursor.header = rstrip(String(bytes[1:(eol-1)]), '\r')
         start = eol + 1
     end
-    cursor.offset += length(bytes)
     body = bytes[start:last_complete]
     if complete_row(cursor.header, line)
         append!(body, codeunits(line))
         push!(body, UInt8('\n'))
+        cursor.offset = size_read
     else
-        @warn "[ADAPTER] $(basename(cursor.path)) ends in an incomplete row " *
-              "($(length(open_line)) bytes) although the run has ended: left out."
+        cursor.offset += last_complete
+        if cursor.reported != size_read
+            @warn "[ADAPTER] $(basename(cursor.path)) ends in an incomplete row " *
+                  "($(length(open_line)) bytes) although the run has ended: left out."
+            cursor.reported = size_read
+        end
     end
     isempty(body) && return DataFrame()
     table = TelemetryCore.parse_table(cursor.header, body)
