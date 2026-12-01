@@ -519,6 +519,65 @@ end
         @test Metrology.run_end(dir) == m(30)
     end
 
+    # Settlement declares the batch hole at the nominal end; the record end
+    # of the interrupted run stays where the clock stopped.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_tx_event(dir, m(12), "LIVE_batch_1", "gen")
+        TelemetryCore.declare_hole!(
+            TelemetryCore.hole_feed(dir),
+            m(30),
+            "undelivered",
+            "LIVE_batch_1",
+            1:720,
+        )
+        @test Metrology.run_end(dir) == m(12)
+        @test Metrology.record_end(dir) == m(12)
+    end
+
+    # Killed in an overflow: the recorder rows count at the end of their
+    # batch (B = 3 min), and the discarded batch is counted whether or not
+    # the profile has caught up.
+    mktempdir() do dir
+        fixture(dir, [(0, 5)])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_tx_event(dir, m(9), "LIVE_batch_3", "gen")
+        TelemetryCore.log_tx_event(dir, m(9), "RECORDER", "gap_start")
+        @test Metrology.record_end(dir) == m(12)
+        @test Metrology.discarded_batches(dir) == 1
+        TelemetryCore.save_metrics(
+            dir,
+            TelemetryCore.MissionMetrics(
+                m(12),
+                now(),
+                12 / 60,
+                0.0,
+                7,
+                0,
+                0,
+                0,
+                0,
+                0.0,
+                0,
+                0,
+                false,
+            ),
+        )
+        @test Metrology.discarded_batches(dir) == 1
+    end
+
+    # A line being written in the receiver's log of an active run is ignored.
+    mktempdir() do dir
+        fixture(dir, [(0, 5)])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_rx_event(dir, m(11), "ARCH_batch_0", "ingested", 0)
+        open(joinpath(dir, "events_rx.csv"), "a") do io
+            write(io, "2035-01-01T06:2")
+        end
+        @test Metrology.record_end(dir) == m(11)
+    end
+
     # Producer before 3.4.0: no stop rows exist, the axis ends at the last
     # profile row.
     mktempdir() do dir

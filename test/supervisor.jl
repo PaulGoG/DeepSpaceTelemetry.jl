@@ -738,4 +738,38 @@ end
         @test count(isfile, joinpath.(run_dir, ["RUN_COMPLETE", "RUN_ABORTED"])) == 1
         @test !isfile(joinpath(run_dir, "RUN_ACTIVE"))
     end
+
+    # A process killed after the mission phase but before post-processing:
+    # `RUN_ACTIVE` alone, the record at the horizon.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_active_only_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        rm(joinpath(run_dir, "RUN_COMPLETE"); force = true)
+        touch(joinpath(run_dir, "RUN_ACTIVE"))
+        @test !isfile(joinpath(run_dir, "RUN_POSTPROCESSING"))
+        with_logger(NullLogger()) do
+            Supervisor.complete_run(
+                run_id;
+                force = true,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test Metrology.run_end(run_dir) ==
+              TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+    end
 end

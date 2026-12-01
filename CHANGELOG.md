@@ -49,7 +49,8 @@ the run.
 - A run with `contacts.schedule_csv` records the passes it read in
   `config_snapshot.toml` as `[[contacts.passes]]` (`start`,
   `duration_hours`, in file order), with `contacts.schedule_csv` emptied, and
-  `provenance.schedule_csv_path` and `provenance.schedule_csv_sha256`.
+  `provenance.schedule_csv_path`, `provenance.schedule_csv_bytes` and
+  `provenance.schedule_csv_sha256`.
   Post-processing and readers use the passes of the run, not the file as it
   is later, and `provenance.config_sha256`, hence the run-ID prefix,
   identifies the pass list.
@@ -69,12 +70,22 @@ the run.
   scheduled generation gap. The profile on disk is unchanged. The figures of
   a run made before 3.4.0 end at the last profile row, and recorder spans of
   zero length are not drawn.
-- `Metrology.run_end` ends an interrupted run (`RUN_ABORTED`, or
-  `RUN_ACTIVE` without `RUN_POSTPROCESSING`) at `Metrology.record_end`, and
+- `Metrology.run_end` ends an interrupted run at `Metrology.record_end`, and
   `generation_end` falls back to `run_end`, so that the count of discarded
   batches, `Due`, the censoring and the figures of a run killed in its
   mission phase stop where its record stops; 3.4.0 took the nominal mission
-  end. `Supervisor.complete_run` marks an ended mission phase with
+  end. A run is interrupted when it carries `RUN_ABORTED`, which
+  `Supervisor.run_mission` writes when an exception ends the pipeline and
+  `Supervisor.complete_run` writes for a mission phase that did not end, or
+  when it is still active (`RUN_ACTIVE` without `RUN_POSTPROCESSING`).
+  `record_end` is the last instant the record reached, a lower bound of the
+  clock: `holes.csv` is left out, since post-processing declares holes at the
+  nominal end, and the `RECORDER` rows of `events_tx.csv` count at the end of
+  their batch. The count of discarded batches of an interrupted run is the
+  number the record proves, a lower bound. A pipeline that fails after a
+  complete mission phase is taken to end at the last instant of its record,
+  at most one quiet interval before the horizon.
+  `Supervisor.complete_run` marks an ended mission phase with
   `RUN_POSTPROCESSING` during its post-processing.
 - A configuration whose `sample_rate × segment_duration_sec` is not an
   integer (to 10⁻⁹) is refused with a `[CONFIG]` error, a defect fix under

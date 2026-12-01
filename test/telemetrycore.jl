@@ -1705,10 +1705,14 @@ end
             ),
         ),
         (Supervisor, (:run_mission, :complete_run, :figure_backend_loaded)),
-        (Sweeps, (:run_sweep,)),
+        (Sweeps, (:run_sweep, :summarize_run)),
+        (Masks, (:gap_table,)),
         (Export, (:export_hdf5, :hdf5_available)),
         (Publication, (:export_publication_figures,)),
-        (Metrology, (:run_end, :generation_end, :receiver_end, :discarded_batches)),
+        (
+            Metrology,
+            (:run_end, :record_end, :generation_end, :receiver_end, :discarded_batches),
+        ),
     )
         for name in names
             @test Base.ispublic(mod, name)

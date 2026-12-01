@@ -273,9 +273,14 @@ the end of the run; a run whose two components are down holds their two
 `horizon_sim` is a hint only: the profile is change-driven, and its last
 row precedes the end of the run while the counters stay unchanged, as they
 do while the recorder is full, on a run that stopped early and on one that
-did not.
+did not. Since 3.5.0 a run whose process was interrupted, one with
+`RUN_ABORTED` or one still active without `RUN_POSTPROCESSING`, ends at the
+last instant of its record, `Metrology.record_end`, a lower bound of the
+clock. A pipeline that fails after a complete mission phase is taken to end
+there as well, at most one quiet interval before the horizon.
 `RUN_ABORTED` replaces `RUN_ACTIVE` instead when an
-exception ends the pipeline. A consumer may treat either terminal sentinel
+exception ends the pipeline (`run_mission`) or when `complete_run` settles a
+process that died before the horizon. A consumer may treat either terminal sentinel
 as the signal to switch from tailing to batch processing.
 
 `RUN_POSTPROCESSING` stands beside `RUN_ACTIVE` from the moment the emitter
