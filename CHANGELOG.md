@@ -6,6 +6,64 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+On the tick-clock runs of the twelve shipped scenarios the tables are
+byte-identical to those of 3.4.0. Their mission and session figures change:
+the time axis extends to the end of the run.
+
+### Added
+- `Metrology.receiver_end`, the instant of the receiver's last lifecycle row
+  when that row is `down` or `stop`, or `Metrology.run_end` otherwise.
+- `TelemetryCore.schedule_csv_path`, the resolution rule of
+  `contacts.schedule_csv` (an absolute path, or one that exists relative to
+  the working directory, else one under the package root), and
+  `Supervisor.embed_schedule_csv!`, which reads the CSV and returns the
+  configuration with its passes as `[[contacts.passes]]`, `schedule_csv`
+  emptied, and `schedule_csv_path` and `schedule_csv_sha256` under
+  `[provenance]`; the caller's dictionary is not changed.
+- The driver entry points are declared `public` and versioned with the file
+  contract, beside `RunAdapter`: `TelemetryCore.load_config`,
+  `tick_configuration`, `validate_config`, `run_directory`, `DATA_ROOT`;
+  `Supervisor.run_mission`, `complete_run`, `figure_backend_loaded`;
+  `Sweeps.run_sweep`; `Export.export_hdf5`, `hdf5_available`;
+  `Publication.export_publication_figures`; `Metrology.run_end`,
+  `generation_end`, `receiver_end`, `discarded_batches`.
+
+### Changed
+- The default data root of a copy installed by Pkg, whose package directory
+  lies in the `packages` directory of a depot and when
+  `DEEPSPACETELEMETRY_DATA` is unset, is `<first depot>/deepspacetelemetry/data`.
+  It lies outside the package directory that `Pkg.gc` removes with the
+  version, and an installed reader resolves run IDs under the same
+  directory. 3.4.0 wrote under the package directory and warned. A checkout
+  keeps `data/` of the clone (`headless/data/` for the headless package run
+  from a clone); the variable and the `data_root` keyword override the
+  default.
+- A run with `contacts.schedule_csv` records the passes it read in
+  `config_snapshot.toml` as `[[contacts.passes]]` (`start`,
+  `duration_hours`, in file order), with `contacts.schedule_csv` emptied, and
+  `provenance.schedule_csv_path` and `provenance.schedule_csv_sha256`.
+  Post-processing and readers use the passes of the run, not the file as it
+  is later, and `provenance.config_sha256`, hence the run-ID prefix,
+  identifies the pass list.
+
+### Fixed
+- The mission summary and the session figures draw to the end of the run
+  (`Metrology.run_end`). The counters of the metrics profile are held at
+  their last values to the end of the receiver's record
+  (`Metrology.receiver_end`), open spans close at the end of the run, and an
+  open recorder overflow at the end of generation. 3.4.0 ended the axis at
+  the last row of the profile, which is change-driven: on a halted run (the
+  recorder full from 07:10, stopped at 07:27) it cut 17 min and the whole
+  overflow off the figure, and on a complete run it precedes the end of the
+  mission by the last quiet interval, up to a batch period. The profile on
+  disk is unchanged.
+- A configuration whose `sample_rate × segment_duration_sec` is not an
+  integer (to 10⁻⁹) is refused with a `[CONFIG]` error. 3.4.0 warned and ran
+  it with rounded segments, so that the row tables (`masks/gaps.csv`,
+  `holes.csv`, `label_spans.csv`) and the `payload_row` stamps did not match
+  the payload. The comments of the configuration files state the bound; every
+  shipped scenario satisfies it.
+
 ## [3.4.0] - 2026-12-01
 
 On the tick-clock runs of the ten shipped scenarios with a `flat` profile,

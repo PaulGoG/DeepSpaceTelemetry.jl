@@ -19,6 +19,25 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.4 to 3.5
+
+The configuration schema and the arguments of the scripts are unchanged; the
+versioned surface grows by the driver entry points of the last row. A
+configuration of 3.4 runs as it is, unless `sample_rate × segment_duration_sec`
+is not an integer, which is refused:
+
+| 3.4 | 3.5 |
+|---|---|
+| the mission summary and the session figures end the axis at the last row of the metrics profile: on a halted run (the recorder full from 07:10, stopped at 07:27) 17 min and the whole overflow are cut off, and on a complete run the last row precedes the end of the mission by the last quiet interval, up to a batch period | the axis reaches the end of the run, `Metrology.run_end`; the counters are held at their last values to the end of the receiver's record, `Metrology.receiver_end` (new); open spans close at the end of the run, an open recorder overflow at the end of generation; the profile on disk is unchanged |
+| a `sample_rate × segment_duration_sec` that is not an integer: a warning, and a run with rounded segments, whose row tables (`masks/gaps.csv`, `holes.csv`, `label_spans.csv`) and `payload_row` stamps do not match the payload | refused before the run with a `[CONFIG]` error (to 10⁻⁹); the comments of the configuration files state the bound |
+| the driver functions are implementation | `TelemetryCore.load_config`, `tick_configuration`, `validate_config`, `run_directory`, `DATA_ROOT`; `Supervisor.run_mission`, `complete_run`, `figure_backend_loaded`; `Sweeps.run_sweep`; `Export.export_hdf5`, `hdf5_available`; `Publication.export_publication_figures`; `Metrology.run_end`, `generation_end`, `receiver_end`, `discarded_batches` are `public` and versioned with the file contract |
+| a copy installed by Pkg writes runs under its package directory in the depot and warns; `Pkg.gc` removes them with the version | the default data root is `<first depot>/deepspacetelemetry/data`, outside the package directory, the same for every version and for an installed reader; `DEEPSPACETELEMETRY_DATA` and the `data_root` keyword override it; a checkout keeps `data/` of the clone |
+| a run with `contacts.schedule_csv` keeps the key in its snapshot, and post-processing and readers read the file as it is later | `config_snapshot.toml` holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order), `contacts.schedule_csv` emptied, and `provenance.schedule_csv_path` and `provenance.schedule_csv_sha256`; post-processing and readers use the passes of the run, and `provenance.config_sha256` identifies the pass list; new helpers `TelemetryCore.schedule_csv_path` and `Supervisor.embed_schedule_csv!` |
+
+On the tick-clock runs of the twelve shipped scenarios the tables are
+byte-identical to those of 3.4.0; the mission and session figures change by
+the extension of the time axis.
+
 ## From 3.3 to 3.4
 
 The configuration schema and the arguments of the scripts are unchanged;

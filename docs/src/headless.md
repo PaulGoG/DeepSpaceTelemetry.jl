@@ -80,13 +80,16 @@ package loaded is refused before the run starts.
 
 Runs are written under `<data root>/runs/<RUN_ID>`. The data root is the
 directory named by the environment variable `DEEPSPACETELEMETRY_DATA` when
-it is set, else `data/` under the package directory: `data/` of the clone
-for the main package, `headless/data/` for the headless package run from a
-clone. A container or a cluster job sets the variable to a mounted volume;
-`Supervisor.run_mission(cfg; data_root)` overrides both. A copy installed
-by Pkg lies in the depot, where `Pkg.gc` removes a package version with
-everything written under it: such a copy warns when a run is created there
-and should be given a data root.
+it is set. A copy installed by Pkg, whose package directory lies in the
+`packages` directory of a depot, otherwise writes to
+`<first depot>/deepspacetelemetry/data` (for example
+`~/.julia/deepspacetelemetry/data`) since 3.5.0, outside the package
+directory that `Pkg.gc` removes with the version. A checkout writes to
+`data/` under the package directory: `data/` of the clone for the main
+package, `headless/data/` for the headless package run from a clone. A
+container or a cluster job sets the variable to a mounted volume;
+`Supervisor.run_mission(cfg; data_root)` overrides both. A run created under
+a data root placed by hand inside a depot's `packages` directory still warns.
 
 A relative `physics.external_data_path` resolves against the package
 directory, which for the headless package is `headless/` and in the image

@@ -35,12 +35,12 @@ julia scripts/run_full_sim.jl
 
 Runs are written under `data/runs/` of the clone; `data/` is the data root.
 The environment variable `DEEPSPACETELEMETRY_DATA` names another data root
-when it is set as the package loads. A copy installed by Pkg writes under
-its own directory in the depot unless that variable is set, the caller
-passes `data_root` to `Supervisor.run_mission`, or the default data root,
-`TelemetryCore.DATA_ROOT[]`, is redirected. `Pkg.gc` removes that directory
-with the package version, runs included, so an installed copy warns when it
-creates a run there: give it a data root.
+when it is set as the package loads. Since 3.5.0 the default for a copy
+installed by Pkg is `<first depot>/deepspacetelemetry/data` (for example
+`~/.julia/deepspacetelemetry/data`), outside the package directory that
+`Pkg.gc` removes with the package version. The variable and the `data_root`
+keyword of `Supervisor.run_mission` override it; a run created under a data
+root that lies inside a depot's `packages` directory by hand still warns.
 
 A project that depends on the package adds it by URL. Julia 1.13 resolves
 the reader and the headless package through the package's own `[sources]`

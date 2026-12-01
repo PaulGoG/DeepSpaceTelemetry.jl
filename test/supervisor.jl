@@ -649,3 +649,36 @@ end
     text = String(take!(io))
     @test occursin("8.0e30 batches per", text)
 end
+
+@testset "Schedule CSV in the run snapshot" begin
+    # The run's snapshot holds the passes it used, so post-processing and
+    # readers do not depend on the file as it is later.
+    mktempdir() do dir
+        csv_path = joinpath(dir, "passes.csv")
+        write(
+            csv_path,
+            "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
+        )
+        cfg = valid_test_cfg()
+        cfg["contacts"] = Dict{String,Any}("schedule_csv" => csv_path)
+        plan = with_logger(NullLogger()) do
+            Supervisor.mission_plan(cfg)
+        end
+        @test plan.cfg["contacts"]["schedule_csv"] == ""
+        @test plan.cfg["contacts"]["passes"] == Any[
+            Dict{String,Any}("start" => "2035-01-01T08:00:00", "duration_hours" => 6.0),
+            Dict{String,Any}("start" => "2035-01-02T09:30:00", "duration_hours" => 4.5),
+        ]
+        @test plan.cfg["provenance"]["schedule_csv_path"] == csv_path
+        @test plan.cfg["provenance"]["schedule_csv_sha256"] ==
+              bytes2hex(TelemetryCore.SHA.sha256(read(csv_path)))
+        @test cfg["contacts"] == Dict{String,Any}("schedule_csv" => csv_path)
+        @test TelemetryCore.visibility_model(plan.cfg).schedule ==
+              TelemetryCore.visibility_model(cfg).schedule
+
+        plain = with_logger(NullLogger()) do
+            Supervisor.mission_plan(valid_test_cfg())
+        end
+        @test !haskey(plain.cfg["provenance"], "schedule_csv_sha256")
+    end
+end

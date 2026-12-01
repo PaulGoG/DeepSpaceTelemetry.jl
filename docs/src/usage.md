@@ -192,6 +192,10 @@ duration_hours = 6.0
 or as `schedule_csv = "path/to/passes.csv"` with the columns
 `Start, DurationHours` (relative paths resolve against the current directory,
 then the package root). Passes may cross midnight and must not overlap.
+Since 3.5.0 the run's `config_snapshot.toml` holds the passes read from the
+file as `[[contacts.passes]]`, with `schedule_csv` emptied and the resolved
+path and the SHA-256 of the file under `[provenance]`, so that
+post-processing and readers use the passes of the run.
 
 ### Event Markers
 `[[events.markers]]` declare the instants the alert-latency metric is
@@ -219,7 +223,7 @@ label_end_index = 2500
 ```
 
 ### Synthetic Payload
-With `data_source = "synthetic"` the payload is a binary flag series: a segment is `1` throughout when its content span holds the instant of an `[[events.markers]]` entry and `0` throughout otherwise. `segment_duration_sec` must be a whole number of milliseconds and hold at least one sample at `sample_rate`.
+With `data_source = "synthetic"` the payload is a binary flag series: a segment is `1` throughout when its content span holds the instant of an `[[events.markers]]` entry and `0` throughout otherwise. `segment_duration_sec` must be a whole number of milliseconds and hold at least one sample at `sample_rate`. Since 3.5.0 `sample_rate × segment_duration_sec` must be an integer (to 10⁻⁹): a configuration whose product is not is refused with a `[CONFIG]` error.
 
 ### External Data Ingestion
 An external high-frequency CSV time series replaces the synthetic payload with:

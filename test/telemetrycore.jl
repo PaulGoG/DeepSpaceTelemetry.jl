@@ -1691,3 +1691,52 @@ end
         @test TelemetryCore.open_recorder_gap_start(empty_dir) === nothing
     end
 end
+
+@testset "Public driver entry points" begin
+    for (mod, names) in (
+        (
+            TelemetryCore,
+            (
+                :load_config,
+                :tick_configuration,
+                :validate_config,
+                :run_directory,
+                :DATA_ROOT,
+            ),
+        ),
+        (Supervisor, (:run_mission, :complete_run, :figure_backend_loaded)),
+        (Sweeps, (:run_sweep,)),
+        (Export, (:export_hdf5, :hdf5_available)),
+        (Publication, (:export_publication_figures,)),
+        (Metrology, (:run_end, :generation_end, :receiver_end, :discarded_batches)),
+    )
+        for name in names
+            @test Base.ispublic(mod, name)
+        end
+    end
+end
+
+@testset "Default data root of installed copies" begin
+    # An installed copy writes outside the `packages` directory that `Pkg.gc`
+    # removes with its version.
+    mktempdir() do depot
+        root = joinpath(depot, "packages", "DeepSpaceTelemetry", "abcde")
+        other = joinpath(depot, "dev", "DeepSpaceTelemetry")
+        withenv("DEEPSPACETELEMETRY_DATA" => nothing) do
+            saved = copy(DEPOT_PATH)
+            try
+                empty!(DEPOT_PATH)
+                push!(DEPOT_PATH, depot)
+                @test TelemetryCore.default_data_root(root) ==
+                      joinpath(depot, "deepspacetelemetry", "data")
+                @test TelemetryCore.default_data_root(other) == joinpath(other, "data")
+            finally
+                empty!(DEPOT_PATH)
+                append!(DEPOT_PATH, saved)
+            end
+        end
+        withenv("DEEPSPACETELEMETRY_DATA" => joinpath(depot, "mine")) do
+            @test TelemetryCore.default_data_root(root) == joinpath(depot, "mine")
+        end
+    end
+end

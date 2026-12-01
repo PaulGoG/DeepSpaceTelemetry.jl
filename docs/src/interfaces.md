@@ -46,8 +46,14 @@ one run at a time.
    the runs ignored it; so is reading as written an argument outside the
    documented syntax that it misread. The Julia modules and functions are the implementation and may
    change between minor releases; the API pages document them for
-   contributors. The exception is `RunAdapter`: its public names are
-   versioned with this contract.
+   contributors. The exceptions are `RunAdapter`, whose public names are
+   versioned with this contract, and, since 3.5.0, the driver entry points
+   declared public: `TelemetryCore.load_config`, `tick_configuration`,
+   `validate_config`, `run_directory` and `DATA_ROOT`;
+   `Supervisor.run_mission`, `complete_run` and `figure_backend_loaded`;
+   `Sweeps.run_sweep`; `Export.export_hdf5` and `hdf5_available`;
+   `Publication.export_publication_figures`; `Metrology.run_end`,
+   `generation_end`, `receiver_end` and `discarded_batches`.
 
 ## Two Consumer Classes
 
@@ -181,6 +187,7 @@ The `[provenance]` section of `config_snapshot.toml`:
 | `config_sha256` | SHA-256 of the configuration as sorted TOML without `[provenance]`; its first eight hex digits open a generated run identifier, `RUN_cfg=<hash>_pid=<pid>_t=<yyyymmdd_HHMMSS>`; a run ID passed to `run_full_sim.jl`, or a sweep's `<prefix>_seed<seed>`, carries no hash |
 | `payload_origin` | content instant of payload row 1, `start_sim_time` less `initial_downtime_days`, as an ISO-8601 string ([Batch Identity → Sample Interval](@ref)) |
 | `external_data_path`, `external_data_rows`, `external_data_sha256`, `declared_sample_rate`, `external_data_columns` | identity of the input record; external data only |
+| `schedule_csv_path`, `schedule_csv_sha256` | resolved path and SHA-256 of the pass schedule read from `contacts.schedule_csv` (since 3.5.0); the snapshot then holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order) with `contacts.schedule_csv` emptied, so that post-processing and readers use the passes of the run; `config_sha256` identifies the pass list |
 | `[provenance.platform]` | `package_version`; the source identity `identity_source`, `git_commit`, `git_tree_sha1`, `git_dirty`, `repo_url`, `repo_rev` ([Source identity](@ref)); `reader_tree_sha1` (since 3.3.0); `hostname`, `os`, `cpu_model`, `logical_cores`, `total_memory_gb`, `julia_version`, `versioninfo`, `julia_threads`, `blas_threads` |
 
 ### Provenance conventions
@@ -197,7 +204,7 @@ itself. The correspondence:
 | `tagsave`: the git commit stored with the result | `TelemetryCore.setup_run_dir`: `config_snapshot.toml` with `[provenance.platform]` (source identity, hostname, hardware, Julia and package versions) beside `manifest_snapshot.toml` |
 | `safesave`: numbered backups, never an overwrite | `TelemetryCore.backup_existing` and `backup_existing_dir`: a `<name>#k` rotation, `#1` the oldest backup, for every product written whole and for a batch directory that meets a namesake; a run directory is never reused (`setup_run_dir` refuses a non-empty one) |
 | `produce_or_load`: cached expensive stages | not provided: the mission phase is a live two-component process, and every post-processing product is regenerable from the run directory by `Supervisor.post_process!` or the function of its stage |
-| `datadir`, `projectdir` | `TelemetryCore.run_directory`: `<data root>/runs/<RUN_ID>`, the data root being `TelemetryCore.DATA_ROOT[]` (default: the directory named by `DEEPSPACETELEMETRY_DATA` when set, else `data/` under the directory of the package that was loaded: the clone for the main package, `headless/` or `reader/` for those packages alone. With a copy installed by Pkg, set the variable: `Pkg.gc` removes a data root inside the depot together with the package version) |
+| `datadir`, `projectdir` | `TelemetryCore.run_directory`: `<data root>/runs/<RUN_ID>`, the data root being `TelemetryCore.DATA_ROOT[]` (default: the directory named by `DEEPSPACETELEMETRY_DATA` when set; for a copy installed by Pkg, whose package directory lies in the `packages` directory of a depot, `<first depot>/deepspacetelemetry/data` since 3.5.0, outside the package directory that `Pkg.gc` removes with the version; else `data/` under the directory of the package that was loaded: the clone for the main package, `headless/` or `reader/` for those packages alone) |
 
 ### Source identity
 

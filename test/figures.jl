@@ -395,6 +395,121 @@ end
     end
 end
 
+@testset "Mission figures to the end of the run" begin
+    # The metrics profile is written on change, so its last row can precede
+    # the end of the run; the figures draw to the end of the run, with the
+    # counters held to the end of the receiver's record.
+    t0 = DateTime(2035, 1, 1, 6)
+    m(k) = t0 + Minute(k)
+    function fixture(dir, rows)
+        open(joinpath(dir, "config_snapshot.toml"), "w") do io
+            write(
+                io,
+                """
+                [simulation]
+                speed_up = 60.0
+                start_sim_time = "2035-01-01T06:00:00"
+                mission_wall_seconds = 30.0
+                [physics]
+                data_source = "synthetic"
+                sample_rate = 4.0
+                segment_duration_sec = 60.0
+                batch_size = 3
+                """,
+            )
+        end
+        for (k, onboard) in rows
+            TelemetryCore.save_metrics(
+                dir,
+                TelemetryCore.MissionMetrics(
+                    m(k),
+                    now(),
+                    k / 60,
+                    0.0,
+                    onboard,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0.0,
+                    0,
+                    0,
+                    false,
+                ),
+            )
+        end
+        return dir
+    end
+    component_event(dir, k, component, event) = TelemetryCore.write_table(
+        joinpath(dir, "component_events.csv"),
+        DataFrame(SimTime = [m(k)], Component = [component], Event = [event]);
+        append = isfile(joinpath(dir, "component_events.csv")),
+    )
+    function context(dir)
+        df = TelemetryCore.read_table(joinpath(dir, "mission_profile.csv"))
+        ctx = with_logger(NullLogger()) do
+            MissionFigures.plot_context(dir, df, TelemetryCore.load_run_config(dir))
+        end
+        return ctx, df
+    end
+    halted(dir) = begin
+        fixture(dir, [(0, 5), (10, 7)])
+        TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        dir
+    end
+
+    # Halted run: the hold row carries the last counters to the stop, and the
+    # open recorder overflow closes there.
+    mktempdir() do dir
+        ctx, df = context(halted(dir))
+        @test ctx.x_end ≈ 20 / 60
+        @test ctx.df.SimTime[end] == m(20)
+        @test ctx.df.Onboard_Buffer[end] == 7
+        @test size(ctx.df, 1) == 3
+        @test length(ctx.recorder_spans) == 1
+        @test all(only(ctx.recorder_spans) .≈ (8 / 60, 20 / 60))
+        @test size(df, 1) == 2
+    end
+
+    # Complete run without a component record: the end is the mission end.
+    mktempdir() do dir
+        ctx, _ = context(fixture(dir, [(0, 5), (10, 7)]))
+        @test ctx.x_end ≈ 0.5
+        @test ctx.df.SimTime[end] == m(30)
+        @test size(ctx.df, 1) == 3
+    end
+
+    # Receiver down without restart while the emitter goes on.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 12, "receiver", "down")
+        ctx, _ = context(dir)
+        @test ctx.df.SimTime[end] == m(12)
+        @test ctx.x_end ≈ 0.5
+        @test length(ctx.outage_spans) == 1
+        @test all(only(ctx.outage_spans) .≈ (12 / 60, 0.5))
+    end
+
+    # A profile that already reaches the end gains no hold row.
+    mktempdir() do dir
+        ctx, _ = context(fixture(dir, [(0, 5), (10, 7), (30, 7)]))
+        @test size(ctx.df, 1) == 3
+        @test ctx.x_end ≈ 0.5
+    end
+
+    # The summary renders from the extended frame.
+    mktempdir() do dir
+        halted(dir)
+        paths = with_logger(NullLogger()) do
+            MissionFigures.generate_mission_plots(dir)
+        end
+        @test any(endswith("mission_summary_global.png"), paths) && all(isfile, paths)
+    end
+end
+
 @testset "Mission summary tick spacing" begin
     # At most eleven day labels: daily up to 10 days, then 2, 5, 10, 20, 30,
     # 60-day steps, 120 days beyond 600.
