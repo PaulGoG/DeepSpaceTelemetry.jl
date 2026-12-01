@@ -14,7 +14,9 @@
     mkpath(repo)
     # The reader and the headless package travel with the main one: a URL
     # install resolves them from the clone through the main package's [sources].
-    for item in ("Project.toml", "src", "reader", "headless")
+    # The scenarios travel too: the precompile workload of the main package runs
+    # the smoke scenario, as an install from the repository provides it.
+    for item in ("Project.toml", "src", "reader", "headless", "scenarios")
         cp(joinpath(TelemetryCore.PROJECT_ROOT[], item), joinpath(repo, item))
     end
     # Resolved manifests and run data of the checkout stay out of the fixture.
@@ -60,6 +62,7 @@
         Pkg.resolve(; io = devnull)
         using DeepSpaceTelemetry: TelemetryCore, Supervisor
         using Logging: NullLogger, with_logger
+        println(TelemetryCore.DATA_ROOT[])
         TelemetryCore.DATA_ROOT[] = $(repr(data_root))
         cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config($(repr(scenario))))
         cfg["simulation"]["mission_days"] = 0.05
@@ -81,6 +84,7 @@
         "JULIA_DEPOT_PATH" => join([depot; DEPOT_PATH], separator),
         "JULIA_LOAD_PATH" => join(["@", "@stdlib"], separator),
         "JULIA_PKG_PRECOMPILE_AUTO" => "0",
+        "DEEPSPACETELEMETRY_DATA" => nothing,
     )
     output = try
         read(pipeline(command; stderr = log), String)
@@ -89,7 +93,10 @@
         print(read(log, String))
         rethrow()
     end
-    loaded, run_dir = split(chomp(output), '\n')[(end-1):end]
+    default_root, loaded, run_dir = split(chomp(output), '\n')[(end-2):end]
+    # The default data root of an installed copy lies outside its package
+    # directory, which Pkg.gc removes with the version.
+    @test default_root == joinpath(depot, "deepspacetelemetry", "data")
     # Loaded from the depot, not from this checkout.
     @test startswith(loaded, joinpath(depot, "packages", "DeepSpaceTelemetry"))
     @test !isdir(joinpath(dirname(dirname(loaded)), ".git"))
