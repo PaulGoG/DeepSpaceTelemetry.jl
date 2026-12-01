@@ -586,3 +586,22 @@ end
         rm(run_dir; recursive = true, force = true)
     end
 end
+
+@testset "Mission banner at a transfer rate beyond the integer range" begin
+    # 1e30 batches per hour over the 8 h of a flat pass: 8.0e30 batches.
+    cfg = TelemetryCore.load_config(
+        joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
+    )
+    delete!(cfg["telemetry"], "downlink_kbps")
+    delete!(cfg["telemetry"], "onboard_data_rate_kbps")
+    cfg["telemetry"]["max_batches_per_hour"] = 1.0e30
+    plan = with_logger(NullLogger()) do
+        Supervisor.mission_plan(cfg; run_id = "TEST_RUN_banner_pid$(getpid())")
+    end
+    io = IOBuffer()
+    mktempdir() do dir
+        Supervisor.print_banner(io, plan, dir)
+    end
+    text = String(take!(io))
+    @test occursin("8.0e30 batches per", text)
+end

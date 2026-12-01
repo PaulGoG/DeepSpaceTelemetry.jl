@@ -803,6 +803,45 @@ end
             cfg,
         )) isa AbstractDict
     end
+    # A count as text: the nearest integer below the integer range of Float64,
+    # the default form of the number beyond it and for Inf.
+    @test TelemetryCore.count_text(13.2) == "13"
+    @test TelemetryCore.count_text(1.0e30) == "1.0e30"
+    @test TelemetryCore.count_text(Inf) == "Inf"
+    @test TelemetryCore.count_text(9.0e15) == "9000000000000000"
+    # The in-flight warning carries the count in floating point. The segment
+    # of valid_test_cfg lasts S = 60 s and the transfer time is 3600 / 1e30 s,
+    # so the count is ⌈60 / (3600 / 1e30) − 1e-9⌉ + 1 ≈ 1.67e28; the text of
+    # that value is formed by the independently tested count_text.
+    cfg = valid_test_cfg()
+    cfg["telemetry"]["max_batches_per_hour"] = 1e30
+    needed = ceil(60.0 / (3600.0 / 1e30) - 1e-9) + 1
+    @test any(
+        contains("At least $(TelemetryCore.count_text(needed)) batches in flight"),
+        config_warnings(cfg),
+    )
+    # A shaped profile on the rate pair raises the profile warning with counts
+    # beyond the integer range; the configuration is still returned.
+    cfg = valid_test_cfg()
+    delete!(cfg["telemetry"], "max_batches_per_hour")
+    cfg["telemetry"]["downlink_kbps"] = 1.0e19
+    cfg["telemetry"]["onboard_data_rate_kbps"] = 1.0
+    cfg["telemetry"]["bandwidth_profile"] = "sine"
+    @test (@test_logs (:warn, r"physical link rate") match_mode = :any TelemetryCore.validate_config(
+        cfg,
+    )) isa AbstractDict
+    # A rate ratio that underflows gives a transfer time of zero, which is refused.
+    cfg["telemetry"]["downlink_kbps"] = 1.0e300
+    cfg["telemetry"]["onboard_data_rate_kbps"] = 1.0e-300
+    err = try
+        TelemetryCore.telemetry_settings(cfg)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    @test occursin(r"transfer time of 0\.0 s", err.msg)
+    @test_throws ArgumentError TelemetryCore.telemetry_settings(cfg)
 end
 
 @testset "Non-finite configuration values" begin

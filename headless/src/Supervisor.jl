@@ -423,7 +423,7 @@ task that never parks holds the clock. The driver touches the files of
 paced driver stops sleeping once `stop_flag` is raised or `halt_path`
 exists. Lifecycle transitions are appended to `component_events.csv`; when
 the clock stops before its horizon (the `HALT` sentinel, the stop flag of
-the abort policy), one `stop` row per component still running is appended
+the abort policy), one `stop` row per component that was not down is appended
 at the clock's final instant. Failures, policy decisions, and restarts are
 logged as `[SUPERVISOR]` records through the logger of the calling task
 (the global logger under [`run_mission`](@ref); the component tasks log to
@@ -1056,8 +1056,8 @@ function print_banner(io::IO, plan::MissionPlan, run_dir::String)
         io,
         rpad("Capacity:", 20),
         "profile mean $(round(balance.profile_mean, digits = 2)) ($(plan.telemetry.bandwidth_profile)); " *
-        "$(round(Int, balance.capacity_per_pass)) batches per $(balance.pass_hours) h nominal pass, " *
-        "$(round(Int, balance.produced_per_day)) produced per day",
+        "$(TelemetryCore.count_text(balance.capacity_per_pass)) batches per $(balance.pass_hours) h nominal pass, " *
+        "$(TelemetryCore.count_text(balance.produced_per_day)) produced per day",
     )
     println(io, rpad("Contacts:", 20), contact_summary(plan))
     isempty(plan.markers) || println(

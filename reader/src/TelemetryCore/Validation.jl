@@ -211,8 +211,8 @@ function validate_config(cfg::AbstractDict)
         @warn "[CONFIG] telemetry.downlink_kbps / onboard_data_rate_kbps state a physical link rate, which the pass sustains, " *
               "but telemetry.bandwidth_profile = \"$(tel_settings.bandwidth_profile)\" scales it by the pass profile " *
               "(mean $(round(balance.profile_mean, digits = 2)) over the pass): " *
-              "$(round(Int, balance.capacity_per_pass)) batches per $(balance.pass_hours) h nominal pass against " *
-              "$(round(Int, balance.produced_per_day)) produced per day. Use \"flat\" for the physical link; " *
+              "$(count_text(balance.capacity_per_pass)) batches per $(balance.pass_hours) h nominal pass against " *
+              "$(count_text(balance.produced_per_day)) produced per day. Use \"flat\" for the physical link; " *
               "a shaped profile with max_batches_per_hour is the abstraction of a partially usable pass."
     end
     # The emitter refills the link once per segment. Unless the batches
@@ -228,10 +228,8 @@ function validate_config(cfg::AbstractDict)
     transfer_sec = tel_settings.nominal_batch_transfer_sec
     needed = ceil(segment_duration_sec / transfer_sec - 1e-9) + 1
     if tel_settings.max_inflight_batches < needed
-        needed_text =
-            needed < maxintfloat(Float64) ? string(round(Int, needed)) : string(needed)
         @warn "[CONFIG] telemetry.max_inflight_batches = $(tel_settings.max_inflight_batches): the emitter places batches on the link once per segment ($(segment_duration_sec) s), and the batches waiting behind the one in service last $(round((tel_settings.max_inflight_batches - 1) * transfer_sec, digits = 1)) s at full capacity, less than a segment, so the link can empty and idle until the next segment boundary. " *
-              "At least $needed_text batches in flight are needed to keep the link served."
+              "At least $(count_text(needed)) batches in flight are needed to keep the link served."
     end
 
     # -- [contacts], [[events.markers]], [[labels]], [ground], [post_processing.publication] --

@@ -187,6 +187,24 @@ message. The validator and the coercions reject through this function.
 config_error(msg::AbstractString) = throw(ArgumentError(msg))
 
 """
+    count_text(x::Real) -> String
+
+A count held in floating point, as text for a message: the nearest integer
+for a finite `x` below `maxintfloat(Float64)` in magnitude, the default
+form of the number otherwise. A count derived from a transfer rate can
+exceed the integer range, where `round(Int, x)` throws.
+
+# Examples
+```jldoctest
+julia> TelemetryCore.count_text(13.2), TelemetryCore.count_text(1.0e30), TelemetryCore.count_text(Inf)
+("13", "1.0e30", "Inf")
+```
+"""
+count_text(x::Real) =
+    isfinite(x) && abs(x) < maxintfloat(Float64) ? string(round(Int, x)) :
+    string(Float64(x))
+
+"""
     required_value(section::AbstractDict, sec_name::String, key::String)
 
 Fetches a required configuration key; an absent key raises a `[CONFIG]`
@@ -642,7 +660,7 @@ are mutually exclusive, and the pair fixes the capacity in batches per hour
 through the batch content span of `[physics]`. `nominal_batch_transfer_sec`
 is the transfer time of one batch at full capacity; `catch_up_ratio`
 (downlink over production rate) and `onboard_data_rate_kbps` are `NaN` in
-the batches-per-hour form.
+the batches-per-hour form. A transfer time that is not positive is refused.
 
 Bounds raise `[CONFIG]` errors. Absent keys take their defaults, so the
 snapshot of an older run still reads; [`validate_config`](@ref) applies the
@@ -725,6 +743,9 @@ function telemetry_settings(cfg::AbstractDict)
         catch_up_ratio = NaN
         onboard_data_rate_kbps = NaN
     end
+    nominal_batch_transfer_sec > 0.0 || config_error(
+        "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s: a transfer needs a positive time (the ratio onboard_data_rate_kbps / downlink_kbps underflows).",
+    )
     bandwidth_profile =
         checked_string(get(tel, "bandwidth_profile", "sine"), "telemetry.bandwidth_profile")
     bandwidth_profile in BANDWIDTH_PROFILES || config_error(
