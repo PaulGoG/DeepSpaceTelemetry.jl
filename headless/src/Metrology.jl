@@ -584,9 +584,10 @@ end
 # The rows of component_events.csv; an empty table when the run has none.
 function component_events(run_dir::String)
     path = joinpath(run_dir, "component_events.csv")
-    isfile(path) ||
+    table = complete_table(path)
+    isempty(table) &&
         return DataFrame(SimTime = DateTime[], Component = String[], Event = String[])
-    return TelemetryCore.read_table(path)
+    return table
 end
 
 # The (SimTime, Event) pairs of the down, restart, and stop rows of one
@@ -636,12 +637,14 @@ carry content instants, which can lie ahead of the clock, and are left out.
 `holes.csv` is left out as well: post-processing declares the holes still
 open at the nominal mission end, whatever instant the run reached. Each file
 is read up to its last newline, so a line being written is ignored. The
-result is at most the nominal mission end (`TelemetryCore.mission_end` of
-the configuration snapshot); it is the mission epoch
-(`TelemetryCore.mission_epoch`) when the record holds no instant. For an
-interrupted run it is a lower bound of the instant the mission clock
-reached, which may have advanced past the last logged row before the
-process stopped.
+result lies between the mission epoch (`TelemetryCore.mission_epoch`), its
+value when the record holds no instant of the mission phase, and the
+nominal mission end (`TelemetryCore.mission_end` of the configuration
+snapshot). For an interrupted run it is a lower bound of the instant the
+mission clock reached, which may have advanced past the last logged row
+before the process stopped; within the first segment of the mission phase
+the last row of the pre-population, which carries a content instant up to
+one segment past the epoch, can lie ahead of the clock.
 """
 function record_end(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)
@@ -683,8 +686,12 @@ function record_end(run_dir::String)
     # A recorder gap row is logged once the batch whose content starts at its
     # SimTime is complete.
     collect_instants!(tx, ["gap_start", "gap_end"]; batch = "RECORDER", offset = batch_span)
-    isempty(instants) && return TelemetryCore.mission_epoch(cfg)
-    return min(maximum(instants), TelemetryCore.mission_end(cfg))
+    epoch = TelemetryCore.mission_epoch(cfg)
+    isempty(instants) && return epoch
+    # The pre-population writes content instants up to a segment past the
+    # epoch while the clock stands at it; a run killed before its mission phase
+    # has no instant beyond the epoch.
+    return clamp(maximum(instants), epoch, TelemetryCore.mission_end(cfg))
 end
 
 # Whether the process of a run was interrupted: RUN_ABORTED (written by
@@ -703,8 +710,10 @@ interrupted(run_dir::String) =
 The instant the mission clock of a run stopped: the latest `SimTime` of the
 `stop` rows of `component_events.csv`; without one, the later of the last
 rows of the emitter and the receiver when both are `down`; otherwise, for a
-run whose process was interrupted (settled by `Supervisor.complete_run` as
-`RUN_ABORTED`, or still active without `RUN_POSTPROCESSING`), the last
+run whose process was interrupted (`RUN_ABORTED`, written by
+`Supervisor.run_mission` when an exception ends the pipeline and by
+`Supervisor.complete_run` for a mission phase that did not end, or still
+active without `RUN_POSTPROCESSING`), the last
 instant of its record ([`record_end`](@ref)); otherwise the nominal mission
 end (`TelemetryCore.mission_end` of the configuration snapshot). Runs made
 before 3.4.0 hold no `stop` rows.
@@ -790,7 +799,7 @@ out: it starts at the content end of the last batch, which during an
 overflow is where the recorder began to discard.
 """
 function recorder_spans(run_dir::String)
-    tx = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
+    tx = complete_table(joinpath(run_dir, "events_tx.csv"))
     isempty(tx) && return Tuple{DateTime,DateTime}[]
     t_end = TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
     recorder =
@@ -849,8 +858,9 @@ before generating, and so leaves at an instant whose segment it has not
 generated; a batch left incomplete is not counted either. A piece that ends
 at the instant of an emitter failure counts the batch completing there,
 since the log does not tell whether it was discarded before the failure,
-also when a restart and a stop follow at that instant. For an interrupted
-run every piece counts its whole batch spans: the count covers the batches
+also when a restart and a stop follow at that instant. A stop row of the
+emitter is a clean end whatever the sentinels say. Without one, an
+interrupted run counts the whole batch spans of every piece: the batches
 the record proves discarded, a lower bound, since the recorder may have
 discarded more before the process stopped.
 """
@@ -861,10 +871,13 @@ function discarded_batches(run_dir::String)
     g_end = generation_end(run_dir)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
     failures = DateTime[t for (t, event) in emitter if event == "down"]
-    stopped_early = interrupted(run_dir)
+    # A stop row is a clean end whatever the sentinels say; without one, an
+    # interrupted run ends at the last instant of its record, which proves the
+    # discards before it and nothing about the batch completing there.
+    record_only = interrupted(run_dir) && !(!isempty(emitter) && last(emitter)[2] == "stop")
     return sum(recorder_spans(run_dir); init = 0) do (start, stop)
         length_ms = (stop - start).value
-        clean_end = !stopped_early && stop == g_end && !(stop in failures)
+        clean_end = !record_only && stop == g_end && !(stop in failures)
         clean_end ? max(cld(length_ms, batch_ms) - 1, 0) : fld(length_ms, batch_ms)
     end
 end

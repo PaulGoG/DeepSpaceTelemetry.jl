@@ -567,15 +567,40 @@ end
         @test Metrology.discarded_batches(dir) == 1
     end
 
-    # A line being written in the receiver's log of an active run is ignored.
+    # A line being written in the logs of an active run is ignored: a row cut
+    # before its last field, which a whole-file read takes with missing fields.
     mktempdir() do dir
         fixture(dir, [(0, 5)])
         touch(joinpath(dir, "RUN_ACTIVE"))
         TelemetryCore.log_rx_event(dir, m(11), "ARCH_batch_0", "ingested", 0)
         open(joinpath(dir, "events_rx.csv"), "a") do io
-            write(io, "2035-01-01T06:2")
+            write(io, "2035-01-01T06:20:00.0,ARCH_batch_1,ingested")
         end
         @test Metrology.record_end(dir) == m(11)
+        TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
+        open(joinpath(dir, "events_tx.csv"), "a") do io
+            write(io, "2035-01-01T06:20:00.0,RECO")
+        end
+        open(joinpath(dir, "component_events.csv"), "w") do io
+            write(io, "SimTime,Component,Event\n2035-01-01T06:2")
+        end
+        @test Metrology.recorder_spans(dir) == [(m(8), m(11))]
+        @test Metrology.discarded_batches(dir) == 1
+        @test Metrology.run_end(dir) == m(11)
+    end
+
+    # A stop row is a clean end also on a run settled as RUN_ABORTED: gap from
+    # 06:08, stops at 06:20, 12 min of 3 min batches, the batch ending at the
+    # stop not generated.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        @test Metrology.discarded_batches(dir) == 3
+        touch(joinpath(dir, "RUN_ABORTED"))
+        @test Metrology.discarded_batches(dir) == 3
     end
 
     # Producer before 3.4.0: no stop rows exist, the axis ends at the last

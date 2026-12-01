@@ -771,5 +771,14 @@ end
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test Metrology.run_end(run_dir) ==
               TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+        # The record stops short of the horizon (the profile is written on
+        # change), so the products of the settlement equal those of the run
+        # only because RUN_POSTPROCESSING marks the mission phase as ended.
+        @test Metrology.record_end(run_dir) <
+              TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+        for product in ("alert_latency", "delivery_delay")
+            @test read(joinpath(run_dir, "$product.csv")) ==
+                  read(joinpath(run_dir, "$product#1.csv"))
+        end
     end
 end
