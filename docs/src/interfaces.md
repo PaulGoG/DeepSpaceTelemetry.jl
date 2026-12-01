@@ -92,13 +92,13 @@ only when post-processing or an export is run on the directory again.
 | `manifest_snapshot.toml` | pipeline (at startup) | Read. The manifest of the environment the run was resolved on, with the version of every dependency; with the source identity of `config_snapshot.toml` it fixes the code state ([Source identity](@ref)). |
 | `RUN_ACTIVE` / `RUN_POSTPROCESSING` / `RUN_COMPLETE` / `RUN_ABORTED` | pipeline | Read. Lifecycle sentinels (see below). |
 | `clock_anchor.toml` | pipeline (at mission start) | Read. Persisted mission-clock anchor: `mode`, `wall_epoch`, `start_sim_time`, the mission end `horizon_sim`, and, for a wall-mode run, `speed_up` and the nominal wall deadline `deadline_wall` (anchors of wall runs before 2.8.0 carry no `horizon_sim`). |
-| `component_events.csv` | supervisor (single writer) | Tail/read. Component lifecycle record, columns `SimTime, Component, Event`, with `Component` either `emitter` or `receiver` and `Event` `down` or `restart` (runs before 2.8.0 may also hold `stalled` and `recovered`). |
+| `component_events.csv` | supervisor (single writer) | Tail/read. Component lifecycle record, columns `SimTime, Component, Event`, with `Component` either `emitter` or `receiver` and `Event` `down`, `restart` or, since 3.4.0, `stop` (runs before 2.8.0 may also hold `stalled` and `recovered`). When the mission clock stops before its horizon (a `HALT`, or the stop the `abort` policy raises), every component that was not down gets a `stop` row at the clock's final instant: the `stop` rows give the end of a stopped run. A run that reaches its horizon has none, and a process killed from outside leaves none. |
 | `emitter_alive` / `receiver_alive` | the driver (heartbeats, both modes) | Read mtime. Liveness of the mission driver, not of either component: the driver touches both files together, at most once per second, from the start of the mission phase, and deletes them when it ends. Both are absent before the mission phase (setup, pre-population) and after it; a stale mtime while `RUN_ACTIVE` stands without `RUN_POSTPROCESSING` means the driver is stalled. A component outage is read from `component_events.csv`. |
 | `markers.csv` | pipeline (at mission start) | Read. Event markers of the run, columns `SimTime, Label, PayloadRow` (`PayloadRow`: the payload row of the instant): the instants at which the alert-latency metric is evaluated (`alert_latency_markers.csv`). Absent when the scenario declares no markers. |
 | `label_spans.csv` | pipeline (at mission start; post-processing regenerates it only when absent) | Read. Every labeled interval of the scenario on the payload grid, columns `Class, Type, Label, RowFirst, RowLast, ContentStart, ContentEnd`, rows as in `masks/gaps.csv`. `Class` is `label` (a `[[labels]]` span a payload exporter declares in payload rows), `blackout` or `recovery` (the phases of a link disruption, `Type` the event type), `generation_gap` (a scheduled generation gap as configured, `Type` the event type; the realized gap of the gap table opens at the first segment of the batch in progress, up to one batch span earlier, and closes on the segment grid), `contact` (`Type = pass`), `low_latency` (`Type = triggered` for a marker's period, `scheduled` otherwise), or `initial_downtime`. |
 | `descriptor.toml` | post-processing (last) | Read/copy. The run's identity for a downstream collection: `schema` (`"deepspacetelemetry-run/2"` since 3.0, `/1` before), `run_id`, the producer's `package_version` and source identity (the fields of Source identity), `config_sha256`, the clock `mode`, `mission_days`, `start_sim_time`, `payload_origin`, `rng_seed`, the payload geometry (`sample_rate`, `segment_duration_sec`, `batch_size`, `points_per_batch`), `payload_columns`, the external record's `external_data_sha256` and `external_data_rows`, `written_at`, and under `[products]` the `bytes` and `sha256` of every table present; `RunAdapter.run_descriptor` returns it. Written as `descriptor.toml.partial` and renamed into place (since 3.2.0), so a reader finds the whole file or none. |
-| `delivery_delay.csv` | post-processing | Read. Measurement-to-ground delay of every generated batch, columns `Batch, Live, ContentEnd, AvailableAt, Delay_Hours, LowLatency, Due` (`AvailableAt` and `Delay_Hours` missing for undelivered batches; `LowLatency` flags deliveries inside a low-latency period, also where it overlaps a nominal pass; `Due`, since 3.3.0, whether `ContentEnd` plus `post_processing.delivery_requirement_hours` falls at or before the mission end); `plots/delivery_delay.png` renders the distribution against the requirement. |
-| `alert_latency.csv` | post-processing | Read. Alert-latency curves: the median and quartiles of the ground availability of the look-back data of a live event, for the realized doctrine and the counterfactual FIFO drain, columns `Lookback_Hours, N_Alerts, LIFO_Median_Hours, LIFO_Q25_Hours, LIFO_Q75_Hours, FIFO_Median_Hours, FIFO_Q25_Hours, FIFO_Q75_Hours` over the windows delivered in full under both doctrines, then, since 3.3.0, `N_Alerts_All, N_Censored_LIFO, N_Censored_FIFO, LIFO_KM_Median_Hours, LIFO_KM_Q25_Hours, LIFO_KM_Q75_Hours, FIFO_KM_Median_Hours, FIFO_KM_Q25_Hours, FIFO_KM_Q75_Hours`: the Kaplan–Meier estimates over every live event delivered under the realized doctrine. A window still incomplete at the run end is censored there; a window holding data discarded on board, or under the realized doctrine a batch lost for good, never completes (`NaN` where a quantile is not reached; [Alert-Latency Metrology](@ref)). `plots/alert_latency.png` renders the Kaplan–Meier curves. |
+| `delivery_delay.csv` | post-processing | Read. Measurement-to-ground delay of every generated batch, columns `Batch, Live, ContentEnd, AvailableAt, Delay_Hours, LowLatency, Due` (`AvailableAt` and `Delay_Hours` missing for undelivered batches; `LowLatency` flags deliveries inside a low-latency period, also where it overlaps a nominal pass; `Due`, since 3.3.0, whether `ContentEnd` plus `post_processing.delivery_requirement_hours` falls at or before the end of the run, `Metrology.run_end`: since 3.4.0 the instant of the `stop` rows of `component_events.csv`, the later failure when both components are down, and otherwise the nominal mission end); `plots/delivery_delay.png` renders the distribution against the requirement. |
+| `alert_latency.csv` | post-processing | Read. Alert-latency curves: the median and quartiles of the ground availability of the look-back data of a live event, for the realized doctrine and the counterfactual FIFO drain, columns `Lookback_Hours, N_Alerts, LIFO_Median_Hours, LIFO_Q25_Hours, LIFO_Q75_Hours, FIFO_Median_Hours, FIFO_Q25_Hours, FIFO_Q75_Hours` over the windows delivered in full under both doctrines, then, since 3.3.0, `N_Alerts_All, N_Censored_LIFO, N_Censored_FIFO, LIFO_KM_Median_Hours, LIFO_KM_Q25_Hours, LIFO_KM_Q75_Hours, FIFO_KM_Median_Hours, FIFO_KM_Q25_Hours, FIFO_KM_Q75_Hours`: the Kaplan–Meier estimates over every live event delivered under the realized doctrine. A window still incomplete at the end of the run (`Metrology.run_end`, as for `Due` of `delivery_delay.csv`) is censored there; a window holding data discarded on board, or under the realized doctrine a batch lost for good, never completes (`NaN` where a quantile is not reached; [Alert-Latency Metrology](@ref)). `plots/alert_latency.png` renders the Kaplan–Meier curves. |
 | `alert_latency_markers.csv` | post-processing | Read. The alert latency at every event marker, columns `Label, Marker, Batch, Lookback_Hours, LIFO_Hours, FIFO_Hours`: `Batch` the batch holding the marker, the latencies in hours and missing where the window holds a batch that never arrived or data discarded on board. A marker outside every batch has one row, with an empty `Batch` and `Lookback_Hours = 0`. |
 | `products.h5` | post-processing (`hdf5_export`) | Read/copy. The tabular products, the mask timeline, and the provenance attributes in one HDF5 file ([HDF5 Product Export](@ref)), without the batch payloads, the clock anchor, the sentinels and the logs; regenerable from the CSV products. |
 | `plots/` | post-processing | Read/copy. Figures `mission_summary_global`, one `session_<stem>_detail` per contact (none when `post_processing.session_figures` is off; at most `session_figures_max` evenly spaced contacts when that cap is set), `alert_latency`, `delivery_delay`, and `state_raster` (the batch-state timeline as a raster), each as `.png` and `.pdf`. Every figure but `mission_summary_global` is gated by its `[post_processing]` flag, and a sweep run draws none. `scripts/postprocessing/generate_gif.jl` adds `telemetry_animation.gif` (with `--web`, `telemetry_animation_web.gif`). |
@@ -106,14 +106,15 @@ only when post-processing or an export is run on the directory again.
 | `masks/gaps.csv` | post-processing | Read. Every hole of the delivered record as a declared interval with its cause ([Stationary Analysis](@ref)); the first product post-processing writes. |
 | `masks/telemetry_mask_timeline.csv` | post-processing (`generate_mask_timeline`) | Read/copy. The batch-state timeline: one row per metrics snapshot, one column per batch, states 0–4, described under Stationary Analysis; also the source of the HDF5 `masks/timeline` group. |
 | `masks/batch_epochs.csv` | post-processing (with the mask timeline) | Read. Batch → epoch map, columns `Batch, GenSimTime, ContentEpoch, PayloadRow`: `GenSimTime` the finalization instant from the event log, `ContentEpoch` and `PayloadRow` the first-sample timestamp and payload row from the batch metadata. Written with the mask timeline (`post_processing.generate_mask_timeline` on, `mission_profile.csv` non-empty) when the run has `gen` rows. |
-| `HALT` | **operator** | **The one sanctioned external write**: `touch HALT` stops both components cleanly at their next iteration; the pipeline removes the file once the components have joined, before post-processing. |
+| `HALT` | **operator** | **The one sanctioned external write**: `touch HALT` stops both components cleanly at the next clock instant at which they run, recorded as `stop` rows of `component_events.csv` (since 3.4.0). The emitter tests for the file once per clock instant, before the segment due there, so a `HALT` that appears during its turn takes effect at its next wakeup, one segment later. The pipeline removes the file once the components have joined, before post-processing. |
 | `emitter.log`, `receiver.log`, `supervisor.log` | logger | Read. Diagnostics for a human reader, not a parsed interface: the two component logs and the supervisor's `[SUPERVISOR]`, `[POST]` and `[CONFIG]` records of the mission and its post-processing, each rotated to `<name>#k.log` at `retention.log_rotate_mb`. |
 | `onboard/`, `link/` | emitter/receiver | **Off-limits.** Internal staging; the emitter counts in-flight batches from the `link/` listing, so a slot frees when the receiver moves a batch out. |
 
 Several files exist only under a condition: `events_rx.csv` from the
 receiver's first event, `holes.csv` from the first declared hole (a run
 without holes has none), `component_events.csv` from the first component
-failure, `manifest_snapshot.toml` when the active environment has a
+failure or, since 3.4.0, from a stop of the clock before its horizon,
+`manifest_snapshot.toml` when the active environment has a
 manifest, `alert_latency.csv` when a live batch was delivered,
 `alert_latency_markers.csv` with it when the run has markers, and
 `delivery_delay.csv` when a batch was generated. A product written whole
@@ -254,8 +255,13 @@ Run lifecycle is signaled by sentinel files in the run directory.
 `RUN_ACTIVE` exists while the pipeline may still write. At the end of the
 lifecycle `RUN_COMPLETE` replaces it, also after a component failure, the
 `abort` policy or a `HALT`: the sentinel marks the end of writing, not a
-full-length record (compare the last `SimTime` of `mission_profile.csv`
-with the anchor's `horizon_sim`). `RUN_ABORTED` replaces it instead when an
+full-length record. Since 3.4.0 a run whose clock stopped before its
+horizon carries `stop` rows in `component_events.csv`, and their instant is
+the end of the run. For a run before 3.4.0, the last `SimTime` of
+`mission_profile.csv` compared with the anchor's `horizon_sim` tells a
+truncated record, but not the instant of the stop: the profile is
+change-driven, and its last row can precede the stop by hours.
+`RUN_ABORTED` replaces `RUN_ACTIVE` instead when an
 exception ends the pipeline. A consumer may treat either terminal sentinel
 as the signal to switch from tailing to batch processing.
 
@@ -372,7 +378,10 @@ one transfer time).
 
 A row is appended after the event row that announces the same hole, so a
 consumer that reads the feed alone is never ahead of the event logs. On a
-finished run the feed and the gap table hold the same holes.
+finished run the feed and the gap table hold the same holes. Both close a
+gap still open at the nominal mission end also on a stopped run, while the
+count of discarded batches of the metrology runs to the end of generation
+([Scheduled Generation Gaps and the On-Board Recorder](@ref)).
 
 ## Batch Identity → Sample Interval
 
@@ -532,7 +541,13 @@ end
 ```
 
 Each cursor reads the bytes appended since its last call and leaves a line
-still being written for the next one. The permanent holes come from
+still being written for the next one. Once a terminal sentinel stands (read
+before the feed), a last line without newline is no longer being written:
+since 3.4.0 it is read when it is a complete row of the feed, and otherwise
+left out with a warning, once per size of the file, and kept ahead of the
+cursor, so that it is read once the producer completes it, as
+post-processing run again on an ended run appends to `holes.csv`. On an
+active run nothing changes. The permanent holes come from
 `holes.csv`, where the producer declares each lost or pruned batch and each
 generation gap as it occurs. A consumer that reads the files directly pairs
 the `gap_start` / `gap_end` rows of `events_tx.csv` instead: each
@@ -626,7 +641,7 @@ a gap, appear in neither. The causes and where the record declares each:
 |---|---|---|
 | `lost` | `events_rx.csv` row `lost`; the batch in `lost/` with its metadata | its `payload_row … + points_per_batch − 1` |
 | `pruned` | `events_rx.csv` row `pruned`; the `PRUNED` marker in `ground/<BATCH>/` | the same |
-| `stream`, `scheduled`, `recorder` | `gap_start` / `gap_end` pair in `events_tx.csv` (`STREAM`, `SCHEDULED`, `RECORDER`); a gap still open at run end closes at the mission end | the rows between the two instants |
+| `stream`, `scheduled`, `recorder` | `gap_start` / `gap_end` pair in `events_tx.csv` (`STREAM`, `SCHEDULED`, `RECORDER`); a gap still open at run end closes at the nominal mission end, also on a stopped run, while the count of discarded batches of the metrology runs to the end of generation | the rows between the two instants |
 | `undelivered` | a `gen` row in `events_tx.csv` with no `ingested` or `lost` row; the batch directory under `onboard/` or `link/` | its `payload_row … + points_per_batch − 1` |
 | `not_generated` | external payload only, no `gen` row: the mission ended before the record was exhausted | the rows past the last generated batch, up to `external_data_rows` |
 | none (beyond the record, not a row of the table) | `external_data_rows` in `[provenance]` (external payload) | every row past it holds the producer's zero padding |

@@ -6,6 +6,100 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+On the tick-clock runs of the ten shipped scenarios with a `flat` profile,
+the tables, the batches with their metadata, the PNG figures and the run
+records are byte-identical to those of 3.3.2, wall-clock and provenance
+entries apart. Those of `backlog_recovery_sine` and
+`abstraction_gaussian_peak` differ through the arrival instants: 1427 of
+1492 and 921 of 1017 arrival rows move, by 9 and 17 ms in the median, at
+most 0.52 and 0.33 s, and the tables, masks and figures derived from them
+change.
+
+### Added
+- `component_events.csv` has the event `stop`: when the mission clock stops
+  before its horizon (the `HALT` sentinel, or the stop flag the `abort`
+  policy raises), one row per component that was not down, at the final
+  instant of the clock. The file then exists also without a component
+  failure. The rows give the end of a stopped run; the metrics profile is
+  change-driven, and its last row precedes the stop while the counters stay
+  unchanged, as they do while the recorder is full. A run that reaches its
+  horizon has none, and a process that was killed leaves none.
+- `Metrology.run_end`, the instant of the `stop` rows, the later failure
+  when both components are down, or the nominal mission end otherwise, and
+  `Metrology.generation_end`, the last `down` or `stop` row of the emitter,
+  or the mission end otherwise.
+- `ChannelEffects.capacity_integral`, the link capacity integrated between
+  two instants, with the constants `QUADRATURE_MAXEVALS` and
+  `FILL_TIME_RESOLUTION_SEC`.
+- `TelemetryCore.count_text`, which prints a count that may exceed the
+  integer range.
+
+### Changed
+- A transfer completes at the instant of the accurate capacity integral.
+  `ChannelEffects.transfer_completion` integrates piecewise between window
+  edges, disruption breakpoints and, under the daily generator, midnight,
+  by adaptive Gauss–Kronrod quadrature (QuadGK) to 10⁻¹⁰ s of work per
+  piece, and solves the completing piece by a safeguarded Newton iteration
+  to 10⁻⁵ s; the instants lie on the millisecond grid and are monotone in
+  the work. An error ε in the work moves an instant by ε/c(τ), and near a
+  quadratic zero of the capacity, at the edges of a `sine` pass, by
+  (3ε/κ)^{1/3}; below 10⁻⁶ of the peak capacity the error exceeds the
+  millisecond. The midpoint rule with 60 s steps of 3.3.2 completed up to
+  82 s late in the last two minutes of an 8 h `sine` pass, later for less
+  work. A transfer whose exact completion fell within the error of the rule
+  before the end of a pass or the onset of a full blackout was carried to
+  the next pass or past the blackout, and one that needed slightly more
+  than the capacity left before a blackout completed at its onset. A
+  transfer costs 2 to 10 µs of computation. The effect on the shipped
+  scenarios is stated above.
+- The emitter tests its stop condition once per clock instant, before the
+  segment due there. A `HALT` that appears during its turn takes effect at
+  its next wakeup, one segment later.
+- QuadGK (MIT) enters the dependencies of the headless package. An existing
+  clone runs `Pkg.resolve()` in every environment that takes a package by
+  path (`scripts`, `docs`, `bench`, `test`, `deploy`, `headless/test`), as
+  CONTRIBUTING states.
+
+### Fixed
+- On a run stopped before its horizon, and for an emitter that stayed down
+  or restarted inside an overflow, the count of discarded batches
+  (`discarded`, `fraction_within_resolved`), `Due` of `delivery_delay.csv`
+  and the Kaplan–Meier censoring of `alert_latency.csv` follow the end of
+  the run. `Due` is judged against `Metrology.run_end` and the censoring
+  falls there; `recorder_spans` closes an open recorder gap at
+  `Metrology.generation_end` and leaves out the emitter outages, from the
+  `down` row to the resumption of the replacement; the discarded batches
+  are counted in whole batches per piece, the batch completing at a clean
+  end of generation not counted and the one completing at a failure
+  counted. 3.3.2 counted to the nominal mission end on a halted run and for
+  an emitter that stayed down, and counted the outage inside an overflow.
+  The gap table and `holes.csv` keep the nominal mission end, as the
+  contract states: on a stopped run the `recorder` row of `masks/gaps.csv`
+  runs to the nominal end, while `discarded` counts to the end of
+  generation. Runs before 3.4.0 hold no `stop` rows and are evaluated with
+  the nominal end, as before; the products of runs that reach their
+  horizon are unchanged.
+- On a run whose terminal sentinel stands, the adapter reads a last line
+  without newline when it is a complete row of the feed. A line that is not
+  complete is left out with a warning, once per size of the file, and stays
+  ahead of the cursor, so that it is read once the producer completes it;
+  post-processing run again on an ended run appends to `holes.csv`. On an
+  active run nothing changes. `FeedCursor` has a field `reported`; the
+  five-argument constructor remains.
+- The count of batches needed in flight, the capacity of a pass and the
+  daily production are printed through `TelemetryCore.count_text`: a rate
+  beyond the integer range (10³⁰ batches/h) validates and runs. 3.3.2
+  ended in an `InexactError` in `validate_config` (in-flight count above
+  9.2·10¹⁸) or in the mission banner after the run directory existed
+  (capacity of a pass above 9.2·10¹⁸). A rate pair whose ratio underflows
+  to a transfer time of zero is refused with a `[CONFIG]` error; 3.3.2
+  aborted the run in the receiver.
+
+### Removed
+- `ChannelEffects.linear_fill_time` and the keyword `step_sec` of
+  `ChannelEffects.transfer_completion`. Both belong to the implementation,
+  outside the versioned surface.
+
 ## [3.3.2] - 2026-11-28
 
 On the tick-clock runs of the twelve shipped scenarios, the tables, the

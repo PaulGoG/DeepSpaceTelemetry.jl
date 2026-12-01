@@ -19,6 +19,33 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.3 to 3.4
+
+The configuration schema and the arguments of the scripts are unchanged;
+the file contract gains the `stop` event of `component_events.csv`. A
+configuration of 3.3 runs as it is, except a rate pair whose transfer time
+underflows to zero, which is refused:
+
+| 3.3 | 3.4 |
+|---|---|
+| the arrival instants under a shaped profile come from the midpoint rule with 60 s steps: up to 82 s late in the last two minutes of an 8 h `sine` pass; a transfer whose exact completion fell within the error of the rule before the end of a pass or the onset of a full blackout carried to the next pass or past the blackout | the instants of the accurate capacity integral, on the millisecond grid |
+| `component_events.csv` exists only after a component failure; a run stopped by `HALT` or by the `abort` policy leaves no mark of its end | the event `stop`: one row per component that was not down, at the final instant of the clock, on a run that stops before its horizon; the file then exists also without a failure; a run that reaches its horizon has none, and a killed process leaves none |
+| a `HALT` that appears during the emitter's turn at an instant lets it leave at that instant after generating the segment due there | the emitter tests its stop condition once per clock instant, before the segment due there; a `HALT` that appears during its turn takes effect at its next wakeup, one segment later |
+| on a halted run and for an emitter that stayed down, `discarded` and `fraction_within_resolved` count to the nominal mission end, the outage inside an overflow is counted, and `Due` and the Kaplan–Meier censoring refer to the nominal end | the end of the run, `Metrology.run_end`, in place of the nominal end for `Due` and the censoring; the discarded batches are counted in whole batches per piece up to `Metrology.generation_end`, the outages of the emitter left out; runs before 3.4.0 hold no `stop` rows and are evaluated as before; the gap table and `holes.csv` keep the nominal mission end |
+| the last line of a feed without newline on an ended run: left out | read when it is a complete row of the feed; left out with a warning, once per size of the file, when it is not, and read once the producer completes it |
+| a rate beyond the integer range (10³⁰ batches/h): an `InexactError` in `validate_config`, or in the mission banner after the run directory existed; a rate pair whose ratio underflows to a transfer time of zero aborts the run in the receiver | the rate validates and runs; the pair with a transfer time of zero is refused with a `[CONFIG]` error |
+| `ChannelEffects.transfer_completion(...; step_sec)`, `ChannelEffects.linear_fill_time` | removed; they belong to the implementation, outside the versioned surface; `ChannelEffects.capacity_integral` gives the integral |
+
+On the tick-clock runs of the ten shipped scenarios with a `flat` profile
+the products are byte-identical to those of 3.3.2, wall-clock and
+provenance entries apart. In `backlog_recovery_sine` and
+`abstraction_gaussian_peak` the arrival instants of 1427 of 1492 and 921 of
+1017 rows move, by 9 and 17 ms in the median, at most 0.52 and 0.33 s, and
+the tables, masks and figures derived from them change. The headless
+package depends on QuadGK now: an existing clone runs `Pkg.resolve()` in
+every environment that takes a package by path (`scripts`, `docs`, `bench`,
+`test`, `deploy`, `headless/test`).
+
 ## From 3.3.1 to 3.3.2
 
 The run-directory contract and the configuration schema are unchanged. A
