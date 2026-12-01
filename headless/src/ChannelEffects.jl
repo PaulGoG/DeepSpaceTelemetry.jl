@@ -544,9 +544,11 @@ end
 # 3rd ed., §9.4: on the bracket [a, b] = [0, len] the Newton point
 # x + (r − G)/c(x) where it lies strictly inside the bracket, its midpoint
 # otherwise; G at each new point by one quadrature from 0, so that no
-# increments accumulate. Stops when the bracket is within
-# FILL_TIME_RESOLUTION_SEC (result: its upper end) or the step falls below a
-# tenth of it (result: the last iterate). `len` when the piece holds the work
+# increments accumulate. Stops when the Newton correction (r − G)/c from the
+# new point is below a tenth of FILL_TIME_RESOLUTION_SEC (result: that
+# point), when the bracket is within FILL_TIME_RESOLUTION_SEC (result: its
+# upper end), or when the step falls below a tenth of it (result: the last
+# iterate). `len` when the piece holds the work
 # only within WORK_TOLERANCE_SEC.
 function fill_offset(
     link::LinkModel,
@@ -560,14 +562,18 @@ function fill_offset(
     I < r && return len
     a, b = 0.0, len
     x, G = 0.0, 0.0
+    cx = continuous_capacity(link, w, p0, mid, x)
     for _ in 1:100
-        cx = continuous_capacity(link, w, p0, mid, x)
         newton = cx > 0 ? x + (r - G) / cx : NaN
         y = a < newton < b ? newton : (a + b) / 2
         Gy = piece_integral(link, w, p0, mid, 0.0, y)
+        cy = continuous_capacity(link, w, p0, mid, y)
+        # Converged: the Newton correction from y is below a tenth of the
+        # resolution.
+        cy > 0 && abs(Gy - r) <= cy * FILL_TIME_RESOLUTION_SEC / 10 && return y
         Gy < r ? (a = y) : (b = y)
         step = abs(y - x)
-        x, G = y, Gy
+        x, G, cx = y, Gy, cy
         (b - a <= FILL_TIME_RESOLUTION_SEC || step <= FILL_TIME_RESOLUTION_SEC / 10) &&
             break
     end
