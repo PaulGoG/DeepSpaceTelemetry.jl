@@ -8,166 +8,166 @@
 # [render].
 
 [assets."gallery/abstraction_gaussian_peak_mission_summary_global.png"]
-bytes = 348569
-run_id = "V330_ABSTRACTION_GAUSSIAN_PEAK"
-sha256_prefix = "6e84c88b150151a8"
-source = "data/runs/V330_ABSTRACTION_GAUSSIAN_PEAK/plots/mission_summary_global.png"
+bytes = 348571
+run_id = "V340_ABSTRACTION_GAUSSIAN_PEAK"
+sha256_prefix = "1b2a8b0f38499fc4"
+source = "data/runs/V340_ABSTRACTION_GAUSSIAN_PEAK/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/abstraction_gaussian_peak_session_day00_detail.png"]
-bytes = 188925
-run_id = "V330_ABSTRACTION_GAUSSIAN_PEAK"
-sha256_prefix = "74fa7c1c588adafb"
-source = "data/runs/V330_ABSTRACTION_GAUSSIAN_PEAK/plots/session_day00_detail.png"
+bytes = 188926
+run_id = "V340_ABSTRACTION_GAUSSIAN_PEAK"
+sha256_prefix = "37081b33bea46b83"
+source = "data/runs/V340_ABSTRACTION_GAUSSIAN_PEAK/plots/session_day00_detail.png"
 width_px = 1400
 
 [assets."gallery/backlog_recovery_sine_mission_summary_global.png"]
-bytes = 236846
-run_id = "V330_BACKLOG_RECOVERY_SINE"
-sha256_prefix = "b45327d074a94be2"
-source = "data/runs/V330_BACKLOG_RECOVERY_SINE/plots/mission_summary_global.png"
+bytes = 236866
+run_id = "V340_BACKLOG_RECOVERY_SINE"
+sha256_prefix = "63daeefae0ce127e"
+source = "data/runs/V340_BACKLOG_RECOVERY_SINE/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/drop_policy_mission_summary_global.png"]
 bytes = 218700
-run_id = "V330_DROP_POLICY"
-sha256_prefix = "ebc1a32a6ab30bcb"
-source = "data/runs/V330_DROP_POLICY/plots/mission_summary_global.png"
+run_id = "V340_DROP_POLICY"
+sha256_prefix = "2fe01baf43873a03"
+source = "data/runs/V340_DROP_POLICY/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/drop_policy_state_raster.png"]
 bytes = 217121
-run_id = "V330_DROP_POLICY"
+run_id = "V340_DROP_POLICY"
 sha256_prefix = "294f2ec0bfa7639e"
-source = "data/runs/V330_DROP_POLICY/plots/state_raster.png"
+source = "data/runs/V340_DROP_POLICY/plots/state_raster.png"
 width_px = 1400
 
 [assets."gallery/explicit_schedule_mission_summary_global.png"]
 bytes = 217894
-run_id = "V330_EXPLICIT_SCHEDULE"
+run_id = "V340_EXPLICIT_SCHEDULE"
 sha256_prefix = "bf7cad00a85c0b5b"
-source = "data/runs/V330_EXPLICIT_SCHEDULE/plots/mission_summary_global.png"
+source = "data/runs/V340_EXPLICIT_SCHEDULE/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/external_ingest_mission_summary_global.png"]
 bytes = 183881
-run_id = "V330_EXTERNAL_INGEST"
+run_id = "V340_EXTERNAL_INGEST"
 sha256_prefix = "e369d26ff4bf1a51"
-source = "data/runs/V330_EXTERNAL_INGEST/plots/mission_summary_global.png"
+source = "data/runs/V340_EXTERNAL_INGEST/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/long_30d_seasonal_mission_summary_global.png"]
 bytes = 414713
-run_id = "V330_LONG_30D_SEASONAL"
+run_id = "V340_LONG_30D_SEASONAL"
 sha256_prefix = "bb0c60e2a8ae665d"
-source = "data/runs/V330_LONG_30D_SEASONAL/plots/mission_summary_global.png"
+source = "data/runs/V340_LONG_30D_SEASONAL/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/long_30d_seasonal_state_raster.png"]
 bytes = 103200
-run_id = "V330_LONG_30D_SEASONAL"
+run_id = "V340_LONG_30D_SEASONAL"
 sha256_prefix = "4959c29d98714f73"
-source = "data/runs/V330_LONG_30D_SEASONAL/plots/state_raster.png"
+source = "data/runs/V340_LONG_30D_SEASONAL/plots/state_raster.png"
 width_px = 1400
 
 [assets."gallery/long_segments_2400s_mission_summary_global.png"]
 bytes = 196743
-run_id = "V330_LONG_SEGMENTS_2400S"
+run_id = "V340_LONG_SEGMENTS_2400S"
 sha256_prefix = "28fe3d3f3473cbe7"
-source = "data/runs/V330_LONG_SEGMENTS_2400S/plots/mission_summary_global.png"
+source = "data/runs/V340_LONG_SEGMENTS_2400S/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/long_segments_2400s_state_raster.png"]
 bytes = 73050
-run_id = "V330_LONG_SEGMENTS_2400S"
+run_id = "V340_LONG_SEGMENTS_2400S"
 sha256_prefix = "0e9b629492746efc"
-source = "data/runs/V330_LONG_SEGMENTS_2400S/plots/state_raster.png"
+source = "data/runs/V340_LONG_SEGMENTS_2400S/plots/state_raster.png"
 width_px = 1400
 
 [assets."gallery/nominal_8h_mission_summary_global.png"]
 bytes = 220622
-run_id = "V330_NOMINAL_8H"
+run_id = "V340_NOMINAL_8H"
 sha256_prefix = "0ad84d249377e948"
-source = "data/runs/V330_NOMINAL_8H/plots/mission_summary_global.png"
+source = "data/runs/V340_NOMINAL_8H/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/recovery_12h_seasonal_delivery_delay.png"]
 bytes = 154245
-run_id = "V330_RECOVERY_12H_SEASONAL"
+run_id = "V340_RECOVERY_12H_SEASONAL"
 sha256_prefix = "06da253b88542bb5"
-source = "data/runs/V330_RECOVERY_12H_SEASONAL/plots/delivery_delay.png"
+source = "data/runs/V340_RECOVERY_12H_SEASONAL/plots/delivery_delay.png"
 width_px = 1400
 
 [assets."gallery/recovery_12h_seasonal_mission_summary_global.png"]
 bytes = 318222
-run_id = "V330_RECOVERY_12H_SEASONAL"
+run_id = "V340_RECOVERY_12H_SEASONAL"
 sha256_prefix = "255364ee0fc0b5ff"
-source = "data/runs/V330_RECOVERY_12H_SEASONAL/plots/mission_summary_global.png"
+source = "data/runs/V340_RECOVERY_12H_SEASONAL/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_alert_latency.png"]
 bytes = 175362
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "5b4525447d75a1c0"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/alert_latency.png"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/alert_latency.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_delivery_delay.png"]
 bytes = 146014
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "0a982b51282704e5"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/delivery_delay.png"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/delivery_delay.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_mission_summary_global.png"]
 bytes = 325448
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "20debf638063fc86"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/mission_summary_global.png"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/mission_summary_global.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_session_day04_low_latency_detail.png"]
 bytes = 133349
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "30c61cf8e7e5cd63"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/session_day04_low_latency_detail.png"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/session_day04_low_latency_detail.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_state_raster.png"]
 bytes = 95518
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "5838273e507b3a30"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/state_raster.png"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/state_raster.png"
 width_px = 1400
 
 [assets."gallery/stress_8h_bursty_telemetry_animation_web.gif"]
 bytes = 1645840
-run_id = "V330_STRESS_8H_BURSTY"
+run_id = "V340_STRESS_8H_BURSTY"
 sha256_prefix = "2d2bc18e30e50728"
-source = "data/runs/V330_STRESS_8H_BURSTY/plots/telemetry_animation_web.gif"
+source = "data/runs/V340_STRESS_8H_BURSTY/plots/telemetry_animation_web.gif"
 [render]
 code_dirty = false
-command = "julia docs/render_assets.jl V330"
-commit = "9efb382b49fe7e2d32fc63fad94ce2234597ec72"
-date = "2026-11-17"
+command = "julia docs/render_assets.jl V340"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
+date = "2026-12-01"
 gif_transform = "none; the --web rendering profile writes the published size directly"
-image_tool = "ImageMagick 7.1.2-35"
+image_tool = "ImageMagick 7.1.2-36"
 png_transform = "magick <source> -resize 1400x -strip -define png:compression-level=9 <target>"
-scripts_manifest_sha256 = "de7999bb19aadf6c995f2ce44d34cdd70cc4bc337d1de301a790de4d7533a1ca"
+scripts_manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 
-[runs.V330_ABSTRACTION_GAUSSIAN_PEAK]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_ABSTRACTION_GAUSSIAN_PEAK scenarios/abstraction_gaussian_peak.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_ABSTRACTION_GAUSSIAN_PEAK]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_ABSTRACTION_GAUSSIAN_PEAK scenarios/abstraction_gaussian_peak.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "ba934fab8aa3af646175dc0725b0e28a65c611cc12b96dd8e4cb8332d07a75b9"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/abstraction_gaussian_peak.toml"
 
-    [runs.V330_ABSTRACTION_GAUSSIAN_PEAK.platform]
+    [runs.V340_ABSTRACTION_GAUSSIAN_PEAK.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -175,7 +175,7 @@ scenario = "scenarios/abstraction_gaussian_peak.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_ABSTRACTION_GAUSSIAN_PEAK.realized]
+    [runs.V340_ABSTRACTION_GAUSSIAN_PEAK.realized]
     delivered_within_requirement = 833
     delivery_requirement_hours = 24.0
     generated = 1294
@@ -188,19 +188,19 @@ scenario = "scenarios/abstraction_gaussian_peak.toml"
     profile_rows = 4900
     retry_count = 57
 
-[runs.V330_BACKLOG_RECOVERY_SINE]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_BACKLOG_RECOVERY_SINE scenarios/backlog_recovery_sine.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_BACKLOG_RECOVERY_SINE]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_BACKLOG_RECOVERY_SINE scenarios/backlog_recovery_sine.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "925c779645d62912bbb66609207a6882c9db7fddcdaab9a42505cd91926eeec1"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/backlog_recovery_sine.toml"
 
-    [runs.V330_BACKLOG_RECOVERY_SINE.platform]
+    [runs.V340_BACKLOG_RECOVERY_SINE.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -208,7 +208,7 @@ scenario = "scenarios/backlog_recovery_sine.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_BACKLOG_RECOVERY_SINE.realized]
+    [runs.V340_BACKLOG_RECOVERY_SINE.realized]
     delivered_within_requirement = 1023
     delivery_requirement_hours = 24.0
     generated = 1439
@@ -221,19 +221,19 @@ scenario = "scenarios/backlog_recovery_sine.toml"
     profile_rows = 6172
     retry_count = 142
 
-[runs.V330_DROP_POLICY]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_DROP_POLICY scenarios/drop_policy.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_DROP_POLICY]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_DROP_POLICY scenarios/drop_policy.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "f150c8ebb2080bd62aea172a121b1afc6c4e778546244e7a7a5405618fbfc285"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 3.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/drop_policy.toml"
 
-    [runs.V330_DROP_POLICY.platform]
+    [runs.V340_DROP_POLICY.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -241,7 +241,7 @@ scenario = "scenarios/drop_policy.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_DROP_POLICY.realized]
+    [runs.V340_DROP_POLICY.realized]
     delivered_within_requirement = 336
     delivery_requirement_hours = 24.0
     generated = 503
@@ -254,19 +254,19 @@ scenario = "scenarios/drop_policy.toml"
     profile_rows = 1198
     retry_count = 83
 
-[runs.V330_EXPLICIT_SCHEDULE]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_EXPLICIT_SCHEDULE scenarios/explicit_schedule.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_EXPLICIT_SCHEDULE]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_EXPLICIT_SCHEDULE scenarios/explicit_schedule.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "9c5ceb72623237da8aa1071778ba7e5f990258abca0bbc7704c29a1c27b8f689"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/explicit_schedule.toml"
 
-    [runs.V330_EXPLICIT_SCHEDULE.platform]
+    [runs.V340_EXPLICIT_SCHEDULE.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -274,7 +274,7 @@ scenario = "scenarios/explicit_schedule.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_EXPLICIT_SCHEDULE.realized]
+    [runs.V340_EXPLICIT_SCHEDULE.realized]
     delivered_within_requirement = 807
     delivery_requirement_hours = 24.0
     generated = 1150
@@ -287,19 +287,19 @@ scenario = "scenarios/explicit_schedule.toml"
     profile_rows = 2631
     retry_count = 60
 
-[runs.V330_EXTERNAL_INGEST]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_EXTERNAL_INGEST scenarios/external_ingest.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_EXTERNAL_INGEST]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_EXTERNAL_INGEST scenarios/external_ingest.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "ccff04fda834bfac508341b563e9f27e77a7331f822a5307d9cf3ae1bd389193"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 2.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/external_ingest.toml"
 
-    [runs.V330_EXTERNAL_INGEST.platform]
+    [runs.V340_EXTERNAL_INGEST.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -307,7 +307,7 @@ scenario = "scenarios/external_ingest.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_EXTERNAL_INGEST.realized]
+    [runs.V340_EXTERNAL_INGEST.realized]
     delivered_within_requirement = 275
     delivery_requirement_hours = 24.0
     generated = 359
@@ -320,19 +320,19 @@ scenario = "scenarios/external_ingest.toml"
     profile_rows = 788
     retry_count = 1
 
-[runs.V330_LONG_30D_SEASONAL]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_LONG_30D_SEASONAL scenarios/long_30d_seasonal.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_LONG_30D_SEASONAL]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_LONG_30D_SEASONAL scenarios/long_30d_seasonal.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "593ae7e4726d2751883277657bd1154c36f05455bebbb297bbeaeca9b3f464af"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 30.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/long_30d_seasonal.toml"
 
-    [runs.V330_LONG_30D_SEASONAL.platform]
+    [runs.V340_LONG_30D_SEASONAL.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -340,7 +340,7 @@ scenario = "scenarios/long_30d_seasonal.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_LONG_30D_SEASONAL.realized]
+    [runs.V340_LONG_30D_SEASONAL.realized]
     delivered_within_requirement = 1924
     delivery_requirement_hours = 24.0
     generated = 4196
@@ -353,19 +353,19 @@ scenario = "scenarios/long_30d_seasonal.toml"
     profile_rows = 8179
     retry_count = 129
 
-[runs.V330_LONG_SEGMENTS_2400S]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_LONG_SEGMENTS_2400S scenarios/long_segments_2400s.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_LONG_SEGMENTS_2400S]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_LONG_SEGMENTS_2400S scenarios/long_segments_2400s.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "a369b71d65564443516fcd34c846797b8cdf8f839f2c83d1917c50d48e1e98c6"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/long_segments_2400s.toml"
 
-    [runs.V330_LONG_SEGMENTS_2400S.platform]
+    [runs.V340_LONG_SEGMENTS_2400S.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -373,7 +373,7 @@ scenario = "scenarios/long_segments_2400s.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_LONG_SEGMENTS_2400S.realized]
+    [runs.V340_LONG_SEGMENTS_2400S.realized]
     delivered_within_requirement = 78
     delivery_requirement_hours = 24.0
     generated = 95
@@ -386,19 +386,19 @@ scenario = "scenarios/long_segments_2400s.toml"
     profile_rows = 221
     retry_count = 0
 
-[runs.V330_NOMINAL_8H]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_NOMINAL_8H scenarios/nominal_8h.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_NOMINAL_8H]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_NOMINAL_8H scenarios/nominal_8h.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "bdd3873ca7375f47bce03655892fe0115a2d18d597131ea1d77d345496bcab73"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/nominal_8h.toml"
 
-    [runs.V330_NOMINAL_8H.platform]
+    [runs.V340_NOMINAL_8H.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -406,7 +406,7 @@ scenario = "scenarios/nominal_8h.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_NOMINAL_8H.realized]
+    [runs.V340_NOMINAL_8H.realized]
     delivered_within_requirement = 921
     delivery_requirement_hours = 24.0
     generated = 1007
@@ -419,19 +419,19 @@ scenario = "scenarios/nominal_8h.toml"
     profile_rows = 2672
     retry_count = 8
 
-[runs.V330_RECOVERY_12H_SEASONAL]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_RECOVERY_12H_SEASONAL scenarios/recovery_12h_seasonal.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_RECOVERY_12H_SEASONAL]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_RECOVERY_12H_SEASONAL scenarios/recovery_12h_seasonal.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "03dbfe418801a0cd1fbb17b6529039f3112a15498becaa68ed815da4a95e05c8"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/recovery_12h_seasonal.toml"
 
-    [runs.V330_RECOVERY_12H_SEASONAL.platform]
+    [runs.V340_RECOVERY_12H_SEASONAL.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -439,7 +439,7 @@ scenario = "scenarios/recovery_12h_seasonal.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_RECOVERY_12H_SEASONAL.realized]
+    [runs.V340_RECOVERY_12H_SEASONAL.realized]
     delivered_within_requirement = 874
     delivery_requirement_hours = 24.0
     generated = 1294
@@ -452,19 +452,19 @@ scenario = "scenarios/recovery_12h_seasonal.toml"
     profile_rows = 3495
     retry_count = 66
 
-[runs.V330_STRESS_8H_BURSTY]
-command = "julia --threads=1 scripts/run_full_sim.jl --tick V330_STRESS_8H_BURSTY scenarios/stress_8h_bursty.toml"
-commit = "e98be8772ef66686ced0ec276228bcfd7efe7a42"
+[runs.V340_STRESS_8H_BURSTY]
+command = "julia --threads=1 scripts/run_full_sim.jl --tick V340_STRESS_8H_BURSTY scenarios/stress_8h_bursty.toml"
+commit = "fa6b514be8c530af3c3c7efc272f0e8ecc005e2b"
 config_sha256 = "5a3747b3b77fd8bf19537884b453e5eb8ad489e01aafebc519b7b69323e64d4c"
-date = "2026-11-16"
+date = "2026-12-01"
 git_dirty = false
 julia_version = "1.13.4"
-manifest_sha256 = "729d3ebce592c88f8ba6cde3e214aa89f0bc254441096ad7f7e021d8e61b9863"
+manifest_sha256 = "63ab48f2899a53812cbbcc4b6b2a34577df57ac118fc5222dd52591f259b3fbc"
 mission_days = 7.0
-package_version = "3.3.0"
+package_version = "3.3.2"
 scenario = "scenarios/stress_8h_bursty.toml"
 
-    [runs.V330_STRESS_8H_BURSTY.platform]
+    [runs.V340_STRESS_8H_BURSTY.platform]
     blas_threads = 6
     cpu_model = "Intel(R) Core(TM) Ultra 7 155H"
     julia_threads = 1
@@ -472,7 +472,7 @@ scenario = "scenarios/stress_8h_bursty.toml"
     os = "Linux x86_64-linux-gnu"
     total_memory_gb = 30.76
 
-    [runs.V330_STRESS_8H_BURSTY.realized]
+    [runs.V340_STRESS_8H_BURSTY.realized]
     delivered_within_requirement = 749
     delivery_requirement_hours = 24.0
     generated = 1294
