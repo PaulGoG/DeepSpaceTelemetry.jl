@@ -302,8 +302,10 @@ of full-capacity transfer: a transfer whose work lies within it of the
 capacity a piece holds completes in that piece. The quadrature errors are
 held an order of magnitude below it. A work error ε moves the completion
 instant by ε/c(τ), and near a quadratic zero of the capacity (the edges of
-a `sine` pass, curvature κ of the capacity) by up to (3ε/κ)^{1/3}; at a
-capacity below 10⁻⁶ of the peak the error exceeds the millisecond.
+a `sine` pass, c ≈ κ(t − t₀)²) by up to (3ε/κ)^{1/3}. With the quadrature
+tolerance of 10⁻¹⁰ s per piece the instants of an 8-hour `sine` pass lie
+within 1 ms of the exact ones up to 0.3 s before its end, where the
+capacity left in the pass falls below that tolerance.
 """
 const WORK_TOLERANCE_SEC = 1e-9
 

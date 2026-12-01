@@ -745,7 +745,7 @@ end
     @test done !== nothing &&
           abs(
         (done - (DateTime(2035, 1, 1, 23, 14, 30) + Millisecond(round(Int, 1000 * s_ref)))).value,
-    ) <= 2
+    ) <= 1
 
     link8 = narrow(Time(8))
     @test ChannelEffects.capacity_integral(
@@ -818,9 +818,9 @@ end
     @test TelemetryCore.active_window(vis, DateTime(2035, 1, 2, 0, 30)).start ==
           DateTime(2035, 1, 1, 23)
 
-    # Monotone in the work near the end of a sine pass: below about 3 s from the
-    # end the capacity falls below 1e-7 of the peak and the work tolerance moves
-    # the instant by milliseconds.
+    # Monotone in the work 3 to 4 s before the end of a sine pass. In the last
+    # 0.3 s the capacity left in the pass is below the quadrature tolerance and
+    # the order of nearly equal works can reverse.
     link = ChannelEffects.LinkModel(
         TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sine"),
     )

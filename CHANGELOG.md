@@ -48,15 +48,13 @@ change.
   or to a bracket of 10⁻⁴ s where the capacity vanishes; the instants lie on
   the millisecond grid. An error ε in the work moves an instant by ε/c(τ),
   and near a quadratic zero of the capacity, at the edges of a `sine` pass,
-  by (3ε/κ)^{1/3}, with ε the tolerance of the quadrature. On an 8 h `sine`
-  pass the instants are exact on the millisecond grid up to 3 s before its
-  end; in the last 3 s, where the capacity is below 10⁻⁷ of the peak, they
-  lie within a few milliseconds, and in the last 0.3 s, where the capacity
-  left in the pass is itself below the tolerance, within about 0.1 s.
-  There two transfers whose works differ by less than the tolerance can
+  by (3ε/κ)^{1/3}, with ε the tolerance of the quadrature per piece. On an
+  8 h `sine` pass the instants lie within 1 ms of the exact ones up to
+  0.3 s before its end, and within a few tens of milliseconds in the last
+  0.3 s, where the capacity left in the pass is itself below the tolerance;
+  there two transfers whose works differ by less than the tolerance can
   complete in the reverse order. The midpoint rule with 60 s steps of
-  3.3.2 completed up to
-  82 s late in the last two minutes of an 8 h `sine` pass, later for less
+  3.3.2 completed up to 82 s late in the last two minutes of an 8 h `sine` pass, later for less
   work. A transfer whose exact completion fell within the error of the rule
   before the end of a pass or the onset of a full blackout was carried to
   the next pass or past the blackout, and one that needed slightly more
@@ -113,8 +111,14 @@ change.
   (capacity of a pass above 9.2·10¹⁸). A rate pair that gives a transfer
   time of zero (its ratio underflows), an infinite one (an infinite
   on-board rate) or an infinite rate (a subnormal transfer time) is refused
-  with a `[CONFIG]` error; 3.3.2 aborted the first in the receiver and ran
-  the second without delivering a batch.
+  with a `[CONFIG]` error, as is a `max_batches_per_hour` below
+  3600 / `floatmax(Float64)`, whose transfer time is infinite; the messages
+  name the keys. 3.3.2 aborted the first in the receiver and ran the
+  others without delivering a batch.
+- The component logs honour the `maxlog` of a record, as the console
+  logger does: a warning meant to appear once is written once, and the
+  keyword is not written (`Supervisor.CleanFileLogger`). No record of the
+  pipeline carried `maxlog` before 3.4.0.
 
 ### Removed
 - `ChannelEffects.linear_fill_time` and the keyword `step_sec` of

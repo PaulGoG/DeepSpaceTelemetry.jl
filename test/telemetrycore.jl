@@ -857,8 +857,23 @@ end
         end
         @test err isa ArgumentError
         @test occursin(r"transfer time", err.msg)
+        @test occursin("telemetry.downlink_kbps = $downlink and", err.msg)
         @test_throws ArgumentError TelemetryCore.telemetry_settings(cfg)
     end
+    # A max_batches_per_hour below 3600 / floatmax gives an infinite transfer
+    # time; the message names the key.
+    err = try
+        TelemetryCore.telemetry_settings(
+            Dict{String,Any}(
+                "telemetry" => Dict{String,Any}("max_batches_per_hour" => 1e-306),
+            ),
+        )
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError &&
+          occursin("telemetry.max_batches_per_hour = 1.0e-306 gives", err.msg)
 end
 
 @testset "Non-finite configuration values" begin

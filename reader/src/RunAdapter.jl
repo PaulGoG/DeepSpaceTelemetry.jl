@@ -684,7 +684,10 @@ O(new rows) per poll, where the `after` forms re-read the whole file. A
 line still being written (no terminating newline yet) is left for the next
 call. Once the run has ended (`RUN_COMPLETE` or `RUN_ABORTED`, read before
 the feed) no line is being written: a last line without newline is read when
-it is a complete row of the feed, and a lone line when it is the feed's header. An incomplete last line is left out with a
+it is a complete row of the feed, and a lone line when it is the feed's header; a
+row cut within the decimals of its last instant, or the digits of its last
+count, has the form of a complete one and is read as it stands. An incomplete
+last line is left out with a
 warning, once per size of the file, and stays ahead of the cursor, so that it
 is read if the producer completes it later (post-processing run again on an
 ended run appends to `holes.csv`). The field `reported` holds the size of the
@@ -773,6 +776,7 @@ check_feed(cursor::FeedCursor, feed::Symbol) =
 # The complete lines appended past the cursor, parsed under the feed's header;
 # the cursor moves past them. The first complete line is the header. On a run
 # that has ended (sentinel read before the feed) no line is being written: a
+# lone line is the header when it is the feed's header, and a
 # last line without newline is read when it is a complete row, and left out
 # with a warning (once per size of the file) when it is not. An incomplete last
 # line stays ahead of the cursor, so that it is read if the producer completes

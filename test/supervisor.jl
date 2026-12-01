@@ -41,6 +41,26 @@ end
         end
         text2 = read(path, String)
         @test occursin("    k = 1", text2)
+        # A maxlog that is no integer limits nothing and is not printed, as
+        # with ConsoleLogger; a rotation limit given as a float is converted.
+        other = joinpath(dir, "y.log")
+        with_logger(Supervisor.CleanFileLogger(other, 1.0e6)) do
+            for _ in 1:3
+                @warn "unlimited" maxlog = 1.5
+            end
+        end
+        text3 = read(other, String)
+        @test count("[Warn] unlimited", text3) == 3 && !occursin("maxlog", text3)
+        # Through the tee of the supervisor log, each sink counts on its own:
+        # one record in supervisor.log for three with maxlog = 1.
+        with_logger(NullLogger()) do
+            Supervisor.with_supervisor_log(dir, 10^6) do
+                for _ in 1:3
+                    @warn "tee once" maxlog = 1
+                end
+            end
+        end
+        @test count("tee once", read(joinpath(dir, "supervisor.log"), String)) == 1
     end
 end
 

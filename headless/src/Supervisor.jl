@@ -31,7 +31,7 @@ using SHA: sha256
 # --- Component logging ---
 
 """
-    CleanFileLogger(path::String, rotate_bytes::Int)
+    CleanFileLogger(path::AbstractString, rotate_bytes::Real)
 
 Component log sink: one `[Level] message` line per record, structured
 keyword values on indented lines, exceptions rendered compactly, no
@@ -50,7 +50,7 @@ struct CleanFileLogger <: Logging.AbstractLogger
     lock::ReentrantLock
 end
 
-function CleanFileLogger(path::AbstractString, rotate_bytes::Integer)
+function CleanFileLogger(path::AbstractString, rotate_bytes::Real)
     return CleanFileLogger(
         String(path),
         Int(rotate_bytes),
