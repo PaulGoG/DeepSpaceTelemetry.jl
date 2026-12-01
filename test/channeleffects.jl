@@ -317,34 +317,27 @@ end
         1800.0,
         far,
     )
-    @test abs((got - exact).value) <= 50
-    # Observed order of accuracy, against the same closed form on a one-hour
-    # pass, where the capacity curves more per step: a 60 s transfer that
-    # starts 300 s after the opening completes 354.813 s later. The midpoint
-    # rule with a linear completing step is of second order: each halving of
-    # the step from 60 s to 7.5 s divides the error by 3.1, 3.5 and 3.6
-    # (0.122, 0.039, 0.011 and 0.003 s, the last within reach of the
-    # millisecond rounding), approaching four.
+    @test abs((got - exact).value) <= 2
+    # One-hour pass, where the capacity curves more: the transfer of 60 s of
+    # work that starts 300 s after the opening completes 354.813 s later. The
+    # integral is taken to 1e-10 s of work, so the instant is the closed-form
+    # instant on the millisecond grid; works of 30, 120 and 600 s likewise.
     hour = TelemetryCore.VisibilityModel(Time(8, 0, 0), Second(3600), "sine")
     G(s) = s / 2 - 3600 / (4π) * sin(2π * s / 3600)
-    lo, hi = 300.0, 3600.0
-    for _ in 1:200
-        mid = (lo + hi) / 2
-        G(mid) - G(300.0) < 60.0 ? (lo = mid) : (hi = mid)
-    end
-    errors = map((60.0, 30.0, 15.0, 7.5)) do step
+    for work in (60.0, 30.0, 120.0, 600.0)
+        lo, hi = 300.0, 3600.0
+        for _ in 1:200
+            mid = (lo + hi) / 2
+            G(mid) - G(300.0) < work ? (lo = mid) : (hi = mid)
+        end
         done = ChannelEffects.transfer_completion(
             ChannelEffects.LinkModel(hour),
             day + Hour(8) + Second(300),
-            60.0,
-            far;
-            step_sec = step,
+            work,
+            far,
         )
-        abs((done - (day + Hour(8))).value / 1000 - lo)
+        @test abs((done - (day + Hour(8))).value / 1000 - lo) <= 0.001
     end
-    @test errors[1] < 0.2
-    @test issorted(errors; rev = true)
-    @test all(1.5 .< log2.(errors[1:3] ./ errors[2:4]) .< 2.5)
     @test_throws ArgumentError ChannelEffects.transfer_completion(link, day, 0.0, far)
     # Work equal to the capacity left in the pass completes at the end of the
     # pass. A partial outage holds the capacity at 1 − 0.86 = 0.14 over the
@@ -475,7 +468,7 @@ end
     ) == 1.0
 end
 
-@testset "Transfer decision at the end of a transmitting stretch" begin
+@testset "Transfer completion against closed forms at the edges of a contact" begin
     day = DateTime(2035, 1, 1)
     far = DateTime(2035, 2, 1)
     T = 28800.0
@@ -486,6 +479,15 @@ end
     G(s) = s^2 / 4 - T * s / (4π) * sin(2π * s / T) - T^2 / (8π^2) * cos(2π * s / T)
     sine = TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sine")
     link = ChannelEffects.LinkModel(sine)
+    # The root s of F(s) − F(s0) = W on [s0, T], by bisection.
+    function exact_offset(s0, W)
+        lo, hi = s0, T
+        for _ in 1:200
+            mid = (lo + hi) / 2
+            F(mid) - F(s0) < W ? (lo = mid) : (hi = mid)
+        end
+        return hi
+    end
 
     # The exact integral completes the transfer δ before the end of the pass; the
     # tolerance is 1e-10 s of work over the capacity sin²(πδ/T) at that instant,
@@ -500,10 +502,12 @@ end
     end
 
     # A work content above what the rest of the pass holds completes in the next
-    # pass.
+    # pass, at the offset u (≈ 6.32 s) where F(u) = 1e-6.
     W = F(T) - F(T - 2520) + 1e-6
     done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far)
     @test done !== nothing && Date(done) == Date(2035, 1, 2) && done >= opening + Day(1)
+    u = exact_offset(0.0, 1e-6)
+    @test abs((done - (opening + Day(1) + Millisecond(round(Int, 1000 * u)))).value) <= 2
 
     # Blackout onset at 11:30: a work content just above the integral up to the
     # onset completes after the blackout, just below it before.
@@ -595,6 +599,103 @@ end
     # A completion at 16:00 - 10 s lies before a horizon 5 s from the end of the
     # pass and after one 20 s from it.
     W = F(T - 10) - F(T - 2520)
-    @test ChannelEffects.transfer_completion(link, at(T - 2520), W, at(T - 5)) !== nothing
+    done = ChannelEffects.transfer_completion(link, at(T - 2520), W, at(T - 5))
+    @test done !== nothing && abs((done - at(T - 10)).value) <= 1
     @test ChannelEffects.transfer_completion(link, at(T - 2520), W, at(T - 20)) === nothing
+
+    # Monotone in the work: a larger δ is less work and an earlier completion. The
+    # march of fixed step returned instants up to 82 s late here, and later for
+    # less work.
+    for scan in (120:2:140, 40:2:60)
+        instants = DateTime[]
+        for δ in scan
+            W = F(T - δ) - F(T - 2520)
+            done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far)
+            @test abs((done - at(T - δ)).value) <= 2
+            push!(instants, done)
+        end
+        @test issorted(instants; rev = true)
+    end
+
+    # A transfer across a pass end: the rest of the pass, then F(T - 10) of the
+    # next one, completes at 15:59:50 of the next day.
+    W = (F(T) - F(T - 2520)) + F(T - 10)
+    done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far)
+    exact_day2 = opening + Day(1) + Hour(7) + Minute(59) + Second(50)
+    @test abs((done - exact_day2).value) <= 2
+
+    # The same before a blackout from 08:30 of the next day: 1799.9 s of the
+    # capacity of the next pass ends 0.1 s before its onset.
+    next_day = ChannelEffects.build_disruption_timeline(
+        Dict{String,Any}(
+            "disruption" => Dict{String,Any}(
+                "events" => [
+                    Dict{String,Any}(
+                        "start_day" => 1 + 8.5 / 24,
+                        "duration_hours" => 1.0,
+                        "recovery_hours" => 0.0,
+                        "severity" => 1.0,
+                    ),
+                ],
+            ),
+        ),
+        day,
+    )
+    W = (F(T) - F(T - 2520)) + F(1799.9)
+    done = ChannelEffects.transfer_completion(
+        ChannelEffects.LinkModel(sine, next_day),
+        at(T - 2520),
+        W,
+        far,
+    )
+    exact_onset = opening + Day(1) + Minute(29) + Second(59) + Millisecond(900)
+    @test abs((done - exact_onset).value) <= 2
+
+    # A short stretch at the end of a pass: the last 120 s hold F(T) − F(T − 120),
+    # and 1e-9 s less of work completes u (≈ 0.63 s) before the end, where
+    # F(T) − F(T − u) = 1e-9.
+    lo, hi = 0.0, 120.0
+    for _ in 1:200
+        mid = (lo + hi) / 2
+        F(T) - F(T - mid) < 1e-9 ? (lo = mid) : (hi = mid)
+    end
+    u = hi
+    W = F(T) - F(T - 120) - 1e-9
+    done = ChannelEffects.transfer_completion(link, at(T - 120), W, far)
+    @test abs((done - at(T - u)).value) <= 5
+
+    # A convex approach to a blackout from 15:00: 1e-3 s of work short of the
+    # capacity up to the onset, the completion lies just before it.
+    convex = ChannelEffects.build_disruption_timeline(
+        Dict{String,Any}(
+            "disruption" => Dict{String,Any}(
+                "events" => [
+                    Dict{String,Any}(
+                        "start_day" => 15 / 24,
+                        "duration_hours" => 1.0,
+                        "recovery_hours" => 0.0,
+                        "severity" => 1.0,
+                    ),
+                ],
+            ),
+        ),
+        day,
+    )
+    W = F(25200.0) - F(22680.0) - 1e-3
+    done = ChannelEffects.transfer_completion(
+        ChannelEffects.LinkModel(sine, convex),
+        at(22680.0),
+        W,
+        far,
+    )
+    @test abs((done - at(exact_offset(22680.0, W))).value) <= 2
+    @test done < day + Hour(15)
+
+    # Segments of a transfer across a pass end: the rest of the pass, then
+    # 1800 s of the next.
+    W = (F(T) - F(T - 2520)) + F(1800.0)
+    segments = Tuple{DateTime,DateTime}[]
+    done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far; segments)
+    @test segments == [(at(T - 2520), opening + Hour(8)), (opening + Day(1), done)]
+    @test abs((done - (opening + Day(1) + Second(1800))).value) <= 2
 end

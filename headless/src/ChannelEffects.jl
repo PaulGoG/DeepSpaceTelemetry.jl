@@ -9,7 +9,7 @@ composite `LinkModel` (visibility × disruption) gating both pipeline loops.
 module ChannelEffects
 
 using ..TelemetryCore: TelemetryCore
-using Dates: Dates, DateTime, Day, Millisecond
+using Dates: Dates, Date, DateTime, Day, Millisecond
 using Random: Random, Xoshiro
 using QuadGK: quadgk
 
@@ -297,33 +297,32 @@ end
 """
     WORK_TOLERANCE_SEC
 
-Work below which a transfer counts as complete in
-[`transfer_completion`](@ref): 1 ns of full-capacity transfer. The remaining
-work accumulates rounding of the order of 10⁻¹³ s over the steps of a
-transfer, and the completion instants live on the millisecond grid. The
-work it leaves undone lasts at most 10⁻⁹/c seconds at capacity `c`, below
-the millisecond above `c = 10⁻⁶`; under a disruption of severity above
-1 − 10⁻⁶ a transfer can complete that much earlier. When the work left
-exceeds the capacity of a step by less than the tolerance, the transfer
-completes in that step and not in the next one, at the instant of the
-linear interpolant: the end of the step, or before it by a term of third
-order in the step (8 ms at 60 s steps on the wing of an 8-hour sine pass).
+Tolerance on the work of a transfer in [`transfer_completion`](@ref), 1 ns
+of full-capacity transfer: a transfer whose work lies within it of the
+capacity a piece holds completes in that piece. The quadrature errors are
+held an order of magnitude below it. A work error ε moves the completion
+instant by ε/c(τ), and near a quadratic zero of the capacity (the edges of
+a `sine` pass, curvature κ of the capacity) by up to (3ε/κ)^{1/3}; at a
+capacity below 10⁻⁶ of the peak the error exceeds the millisecond.
 """
 const WORK_TOLERANCE_SEC = 1e-9
 
 """
-    DECISION_MARGIN
+    QUADRATURE_MAXEVALS
 
-Fraction of the work of a transfer below which the margin of the midpoint
-decision at the end of a transmitting stretch is verified by
-[`capacity_integral`](@ref) in [`transfer_completion`](@ref). The completion
-instant is discontinuous in the work at the capacity a stretch holds, to the
-end of a contact or the onset of a full blackout, and the midpoint rule has a
-work error of second order in the step, so that close to the discontinuity it
-can decide the wrong side of it. A margin of 5 % of the work exceeds that
-error on the resolved profiles.
+Cap on the integrand evaluations of one `quadgk` call in
+[`capacity_integral`](@ref) and [`transfer_completion`](@ref).
 """
-const DECISION_MARGIN = 0.05
+const QUADRATURE_MAXEVALS = 10_000
+
+"""
+    FILL_TIME_RESOLUTION_SEC
+
+Bracket width, 10⁻⁴ s, at which the root search for the completion instant
+of a transfer stops in [`transfer_completion`](@ref); below the millisecond
+grid of the instants.
+"""
+const FILL_TIME_RESOLUTION_SEC = 1e-4
 
 """
     capacity_integral(link::LinkModel, a::DateTime, b::DateTime) -> Float64
@@ -331,12 +330,15 @@ const DECISION_MARGIN = 0.05
 The integral ∫ₐᵇ c(t) dt of the effective capacity `c`, in seconds of
 full-capacity transfer, by adaptive Gauss–Kronrod quadrature
 (`QuadGK.quadgk`) on the capacity in continuous time. `[a, b]` is cut at the
-starts and stops of the contact windows and at the breakpoints of the
-disruption timeline; on each piece the window and the phase of each event
-are those at its midpoint, the capacity is smooth, and the quadrature meets
-an absolute tolerance of `WORK_TOLERANCE_SEC / 10` (10⁻¹⁰ s). The continuous
-capacity agrees with [`effective_bandwidth`](@ref) at every instant of the
-millisecond grid inside a piece. `0.0` for `b <= a`.
+starts and stops of the contact windows, at the breakpoints of the
+disruption timeline and, under the daily generator, at midnight, where the
+precedence of overlapping windows of adjacent dates changes. On each piece
+the window and the phase of each event are those at its midpoint, the
+capacity is smooth, and the quadrature meets an absolute tolerance of
+`WORK_TOLERANCE_SEC / 10` (10⁻¹⁰ s) and a relative tolerance of `4eps()`,
+the roundoff floor of a long piece. The continuous capacity agrees with
+[`effective_bandwidth`](@ref) at every instant of the millisecond grid
+inside a piece. `0.0` for `b <= a`.
 """
 function capacity_integral(link::LinkModel, a::DateTime, b::DateTime)
     b <= a && return 0.0
@@ -347,198 +349,74 @@ function capacity_integral(link::LinkModel, a::DateTime, b::DateTime)
         mid = p0 + Millisecond(div((p1 - p0).value, 2))
         w = TelemetryCore.active_window(link.visibility, mid)
         w === nothing && continue
-        total += piece_integral(link, w, p0, mid, (p1 - p0).value / 1000)
+        total += piece_integral(link, w, p0, mid, 0.0, (p1 - p0).value / 1000)
     end
     return total
 end
 
 """
     transfer_completion(link::LinkModel, t0::DateTime, work_sec::Real,
-                        horizon::DateTime; step_sec::Real = 60.0, segments = nothing)
+                        horizon::DateTime; segments = nothing)
         -> Union{DateTime,Nothing}
 
 The instant at which a transfer that starts at `t0` and needs `work_sec`
 seconds at full capacity completes: the first `τ` with
-`∫_{t0}^{τ} c(t) dt = work_sec`, `c` the effective capacity
-([`effective_bandwidth`](@ref)), which is zero outside the contact windows.
-A transfer interrupted by the end of a contact or by a blackout resumes at
-the next contact. The integral is evaluated by the midpoint rule on
-sub-intervals of at most `step_sec` seconds, split at the window boundaries
-and at the breakpoints of the disruption timeline so that the capacity is
-smooth on each; within the sub-interval that completes the transfer the
-capacity is interpolated linearly between its ends and the integral solved
-for `τ` ([`linear_fill_time`](@ref)). Exact for a capacity that is
-piecewise linear between the breakpoints, second order in `step_sec`
-otherwise. The order is that of the integral. The completion instant is
-discontinuous in the work at the capacity a transmitting stretch holds, to
-the end of a contact or the onset of a full blackout: where the march
-decides within [`DECISION_MARGIN`](@ref) of the work at the end of a
-stretch, the capacity of the stretch is integrated by
-[`capacity_integral`](@ref), and when that integral contradicts the march
-the transfer completes inside the stretch at the instant of the accurate
-integral, or is carried past it with the work the accurate integral leaves.
-A step of positive capacity completes the transfer when the work left after
-it is within [`WORK_TOLERANCE_SEC`](@ref), so a transfer whose work equals
-the capacity left in a contact window completes at the end of that window
-and not, on a rounding residual, at the opening of the next.
-Returns `nothing` when the
-transfer does not complete before `horizon`; the result is rounded to the
-millisecond. With a vector `segments`, the intervals during which the
-transfer transmitted (positive capacity) are appended to it, abutting ones
-joined, for [`disruption_loss_multiplier`](@ref).
+`∫_{t0}^{τ} c(t) dt = work_sec`, `c` the effective capacity in continuous
+time ([`effective_bandwidth`](@ref)), which is zero out of contact. A
+transfer interrupted by the end of a contact or by a blackout resumes at
+the next contact. The integral is taken piecewise between the window edges,
+the breakpoints of the disruption timeline and, under the daily generator,
+midnight, by adaptive Gauss–Kronrod quadrature to `WORK_TOLERANCE_SEC / 10`
+per piece ([`capacity_integral`](@ref)); the piece that completes the
+transfer is solved for `τ` by a safeguarded Newton iteration. A transfer
+whose work equals the capacity left in a contact window, within
+[`WORK_TOLERANCE_SEC`](@ref), completes at the end of that window. Returns
+`nothing` when the transfer does not complete before `horizon`; the result
+lies on the millisecond grid. With a vector `segments`, the intervals
+during which the transfer transmitted (positive capacity) are appended to
+it, abutting ones joined, for [`disruption_loss_multiplier`](@ref).
 """
 function transfer_completion(
     link::LinkModel,
     t0::DateTime,
     work_sec::Real,
     horizon::DateTime;
-    step_sec::Real = 60.0,
     segments::Union{Nothing,Vector{Tuple{DateTime,DateTime}}} = nothing,
 )
     work_sec > 0 ||
         throw(ArgumentError("[LINK] A transfer needs work_sec > 0 (got $work_sec)."))
-    step_sec >= 0.001 || throw(
-        ArgumentError("[LINK] The integration step must be >= 0.001 s (got $step_sec)."),
-    )
     remaining = Float64(work_sec)
-    margin = DECISION_MARGIN * Float64(work_sec)
-    # The open transmitting stretch: its start, the work left there, and the
-    # length and last interval of `segments` at that moment.
-    stretch_open = false
-    stretch_start = t0
-    stretch_work = 0.0
-    saved_length = 0
-    saved_last = (t0, t0)
-    breaks = disruption_breakpoints(link.disruptions)
     t = t0
     lookahead = Day(2)
     while t < horizon
         chunk_end = min(horizon, t + lookahead)
         windows = TelemetryCore.contact_windows(link.visibility, t, chunk_end)
-        # The capacity also changes form at the edges of a window merged
-        # into another (a pass inside a low-latency period).
-        edges = sort!(vcat(breaks, DateTime[x for w in windows for x in (w.start, w.stop)]))
         for (a, b) in merged_intervals(windows)
             b <= t && continue
             a >= chunk_end && break
             lo = max(a, t)
             hi = min(b, chunk_end)
-            while lo < hi
-                next_break = first_break_after(edges, lo)
-                stop = min(hi, lo + Millisecond(round(Int, step_sec * 1000)), next_break)
-                h = (stop - lo).value / 1000
-                c = effective_bandwidth(link, lo + Millisecond(round(Int, 500 * h)))
-                if c > 0 && !stretch_open
-                    stretch_open = true
-                    stretch_start = lo
-                    stretch_work = remaining
-                    saved_length = segments === nothing ? 0 : length(segments)
-                    saved_last =
-                        segments === nothing || isempty(segments) ? (t0, t0) : segments[end]
-                elseif c <= 0 && stretch_open
-                    # The stretch ends at `lo` without completion by the march.
-                    stretch_open = false
-                    if remaining <= margin
-                        τ = stretch_decision!(
-                            segments,
-                            saved_length,
-                            saved_last,
-                            link,
-                            stretch_start,
-                            lo,
-                            stretch_work,
-                        )
-                        τ === nothing || return τ < horizon ? τ : nothing
-                    end
-                end
-                if c > 0 && c * h >= remaining - WORK_TOLERANCE_SEC
-                    # The capacity at both ends of the completing step, the
-                    # far end extrapolated from 1 ms inside it (the window
-                    # or the event phase may end there).
-                    c0 = effective_bandwidth(link, lo)
-                    inner = effective_bandwidth(link, stop - Millisecond(1))
-                    c1 = h > 0.001 ? c0 + (inner - c0) * h / (h - 0.001) : c
-                    x = linear_fill_time(c0, c1, h, remaining)
-                    done = lo + Millisecond(round(Int, 1000 * x))
-                    if c * h - remaining <= margin
-                        # A close decision: the transfer may not complete in
-                        # the stretch on the accurate integral.
-                        s1 = stretch_end(link, lo, b)
-                        if s1 < horizon
-                            C = capacity_integral(link, stretch_start, s1)
-                            if stretch_work > C + WORK_TOLERANCE_SEC
-                                restore_segments!(segments, saved_length, saved_last)
-                                record_segment!(segments, stretch_start, s1)
-                                return transfer_completion(
-                                    link,
-                                    s1,
-                                    stretch_work - C,
-                                    horizon;
-                                    step_sec = step_sec,
-                                    segments = segments,
-                                )
-                            end
-                        end
-                    end
-                    record_segment!(segments, lo, done)
+            cuts = capacity_cuts(link, lo, hi)
+            for i in 1:(length(cuts)-1)
+                p0, p1 = cuts[i], cuts[i+1]
+                mid = p0 + Millisecond(div((p1 - p0).value, 2))
+                w = TelemetryCore.active_window(link.visibility, mid)
+                w === nothing && continue
+                len = (p1 - p0).value / 1000
+                I = piece_integral(link, w, p0, mid, 0.0, len)
+                if I > 0 && I >= remaining - WORK_TOLERANCE_SEC
+                    x = fill_offset(link, w, p0, mid, len, I, remaining)
+                    done = p0 + Millisecond(round(Int, 1000 * x))
+                    record_segment!(segments, p0, done)
                     return done < horizon ? done : nothing
                 end
-                c > 0 && record_segment!(segments, lo, stop)
-                remaining -= c * h
-                lo = stop
-            end
-            if hi == b && stretch_open
-                # The stretch ends with the merged interval.
-                stretch_open = false
-                if remaining <= margin
-                    τ = stretch_decision!(
-                        segments,
-                        saved_length,
-                        saved_last,
-                        link,
-                        stretch_start,
-                        b,
-                        stretch_work,
-                    )
-                    τ === nothing || return τ < horizon ? τ : nothing
-                end
+                I > 0 && record_segment!(segments, p0, p1)
+                remaining -= I
             end
         end
         t = chunk_end
     end
-    # The horizon cuts an open stretch: the same decision over the part of
-    # the stretch before it.
-    if stretch_open && remaining <= margin
-        τ = stretch_decision!(
-            segments,
-            saved_length,
-            saved_last,
-            link,
-            stretch_start,
-            horizon,
-            stretch_work,
-        )
-        τ === nothing || return τ < horizon ? τ : nothing
-    end
     return nothing
-end
-
-"""
-    linear_fill_time(c0::Float64, c1::Float64, h::Float64, r::Float64) -> Float64
-
-The time `x ∈ (0, h]` at which a capacity interpolated linearly from `c0`
-at the start of a step of `h` seconds to `c1` at its end has delivered `r`
-seconds of full-capacity transfer: `c0·x + (c1 − c0)·x²/(2h) = r`, solved
-as `x = 2r / (c0 + √(c0² + 2r(c1 − c0)/h))`, which stays accurate when
-`c1 ≈ c0` and is exact for a linear capacity. `h` when the interpolant does
-not reach `r` within the step.
-"""
-function linear_fill_time(c0::Float64, c1::Float64, h::Float64, r::Float64)
-    discriminant = c0^2 + 2r * (c1 - c0) / h
-    discriminant < 0 && return h
-    denominator = c0 + sqrt(discriminant)
-    denominator > 0 || return h
-    return min(h, 2r / denominator)
 end
 
 # Appends the transmitting interval [a, b) to `segments`, extending the last
@@ -582,15 +460,10 @@ disruption_breakpoints(tl::DisruptionTimeline) = sort!(
     ),
 )
 
-# The first breakpoint strictly after `t`, or `typemax(DateTime)`.
-function first_break_after(breaks::Vector{DateTime}, t::DateTime)
-    i = searchsortedfirst(breaks, t + Millisecond(1))
-    return i <= length(breaks) ? breaks[i] : typemax(DateTime)
-end
-
-# The cut points of [a, b]: `a`, `b`, and the window starts and stops and the
-# disruption breakpoints strictly inside; sorted and unique. The capacity is
-# smooth between consecutive cut points.
+# The cut points of [a, b]: `a`, `b`, and the window starts and stops, the
+# disruption breakpoints and, under the daily generator, the midnights strictly
+# inside; sorted and unique. The capacity is smooth between consecutive cut
+# points.
 function capacity_cuts(link::LinkModel, a::DateTime, b::DateTime)
     cuts = DateTime[a, b]
     for w in TelemetryCore.contact_windows(link.visibility, a, b), s in (w.start, w.stop)
@@ -598,6 +471,15 @@ function capacity_cuts(link::LinkModel, a::DateTime, b::DateTime)
     end
     for s in disruption_breakpoints(link.disruptions)
         a < s < b && push!(cuts, s)
+    end
+    if isempty(link.visibility.schedule)
+        # `active_window` gives precedence by calendar date, so overlapping
+        # windows of adjacent dates change precedence at midnight.
+        s = DateTime(Date(a)) + Day(1)
+        while s < b
+            push!(cuts, s)
+            s += Day(1)
+        end
     end
     return sort!(unique!(cuts))
 end
@@ -635,108 +517,61 @@ function continuous_capacity(
     return v * f
 end
 
-# ∫₀ˣ of the continuous capacity of the piece that starts at `p0`, window `w`
-# and event phases at `mid`, to the absolute tolerance of `capacity_integral`.
+# ∫ from `x0` to `x1` of the continuous capacity of the piece that starts at
+# `p0`, window `w` and event phases at `mid`; offsets in seconds from `p0`,
+# to the tolerances of `capacity_integral`.
 function piece_integral(
     link::LinkModel,
     w::TelemetryCore.ContactWindow,
     p0::DateTime,
     mid::DateTime,
-    x::Float64,
+    x0::Float64,
+    x1::Float64,
 )
     return quadgk(
         y -> continuous_capacity(link, w, p0, mid, y),
-        0.0,
-        x;
+        x0,
+        x1;
         atol = WORK_TOLERANCE_SEC / 10,
-        rtol = 0.0,
-        maxevals = 10_000,
+        rtol = 4eps(),
+        maxevals = QUADRATURE_MAXEVALS,
     )[1]
 end
 
-# The first instant τ ∈ (a, b] with ∫ₐ^τ c = work on the accurate integral:
-# the pieces of [a, b] in order; in the piece that completes the transfer,
-# bisection on the offset until the bracket is below 10⁻⁴ s, or the piece
-# length when its integral falls short of the work left by no more than
-# WORK_TOLERANCE_SEC. On the millisecond grid; `b` when no piece completes it.
-function stretch_completion(link::LinkModel, a::DateTime, b::DateTime, work::Float64)
-    b <= a && return b
-    left = work
-    cuts = capacity_cuts(link, a, b)
-    for i in 1:(length(cuts)-1)
-        p0, p1 = cuts[i], cuts[i+1]
-        mid = p0 + Millisecond(div((p1 - p0).value, 2))
-        w = TelemetryCore.active_window(link.visibility, mid)
-        w === nothing && continue
-        len = (p1 - p0).value / 1000
-        piece = piece_integral(link, w, p0, mid, len)
-        if left <= piece + WORK_TOLERANCE_SEC
-            x = len
-            if piece >= left
-                x_lo = 0.0
-                while x - x_lo >= 1e-4
-                    x_mid = (x_lo + x) / 2
-                    if piece_integral(link, w, p0, mid, x_mid) >= left
-                        x = x_mid
-                    else
-                        x_lo = x_mid
-                    end
-                end
-            end
-            return p0 + Millisecond(round(Int, 1000 * x))
-        end
-        left -= piece
-    end
-    return b
-end
-
-# The completion instant inside the stretch [stretch_start, s1] that the
-# march left without completing the transfer, when the accurate integral of
-# the stretch holds the work left at its start; `segments` then records the
-# stretch up to that instant. `nothing` when the integral confirms the march.
-function stretch_decision!(
-    segments::Union{Nothing,Vector{Tuple{DateTime,DateTime}}},
-    saved_length::Int,
-    saved_last::Tuple{DateTime,DateTime},
+# The offset x ∈ (0, len] at which G(x) = ∫₀ˣ c = r in the piece of length
+# `len` that starts at `p0` (window `w`, event phases at `mid`, integral `I`).
+# Safeguarded Newton iteration, rtsafe of Press et al., Numerical Recipes,
+# 3rd ed., §9.4: on the bracket [a, b] = [0, len] the Newton point
+# x + (r − G)/c(x) where it lies strictly inside the bracket, its midpoint
+# otherwise; G at each new point by one quadrature from 0, so that no
+# increments accumulate. Stops when the bracket is within
+# FILL_TIME_RESOLUTION_SEC (result: its upper end) or the step falls below a
+# tenth of it (result: the last iterate). `len` when the piece holds the work
+# only within WORK_TOLERANCE_SEC.
+function fill_offset(
     link::LinkModel,
-    stretch_start::DateTime,
-    s1::DateTime,
-    stretch_work::Float64,
+    w::TelemetryCore.ContactWindow,
+    p0::DateTime,
+    mid::DateTime,
+    len::Float64,
+    I::Float64,
+    r::Float64,
 )
-    C = capacity_integral(link, stretch_start, s1)
-    stretch_work <= C + WORK_TOLERANCE_SEC || return nothing
-    restore_segments!(segments, saved_length, saved_last)
-    τ = stretch_completion(link, stretch_start, s1, stretch_work)
-    record_segment!(segments, stretch_start, τ)
-    return τ
-end
-
-# Restores `segments` to the length and last interval saved at the start of
-# a stretch; nothing without a vector.
-restore_segments!(::Nothing, n::Int, last::Tuple{DateTime,DateTime}) = nothing
-function restore_segments!(
-    segments::Vector{Tuple{DateTime,DateTime}},
-    n::Int,
-    last::Tuple{DateTime,DateTime},
-)
-    resize!(segments, n)
-    n > 0 && (segments[n] = last)
-    return nothing
-end
-
-# The end of the transmitting stretch ahead of a step that starts at `lo`
-# inside the merged interval ending at `b`: the earlier of `b` and the onset
-# of the first full blackout (capacity factor 0) that starts in (lo, b).
-function stretch_end(link::LinkModel, lo::DateTime, b::DateTime)
-    s1 = b
-    for ev in link.disruptions.events
-        if 1.0 - ev.severity <= 0.0 &&
-           lo < ev.start_time < b &&
-           ev.blackout_end > ev.start_time
-            s1 = min(s1, ev.start_time)
-        end
+    I < r && return len
+    a, b = 0.0, len
+    x, G = 0.0, 0.0
+    for _ in 1:100
+        cx = continuous_capacity(link, w, p0, mid, x)
+        newton = cx > 0 ? x + (r - G) / cx : NaN
+        y = a < newton < b ? newton : (a + b) / 2
+        Gy = piece_integral(link, w, p0, mid, 0.0, y)
+        Gy < r ? (a = y) : (b = y)
+        step = abs(y - x)
+        x, G = y, Gy
+        (b - a <= FILL_TIME_RESOLUTION_SEC || step <= FILL_TIME_RESOLUTION_SEC / 10) &&
+            break
     end
-    return s1
+    return b - a <= FILL_TIME_RESOLUTION_SEC ? b : x
 end
 
 # --- Config Builders ---
