@@ -6,6 +6,8 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-01
+
 On the tick-clock runs of the ten shipped scenarios with a `flat` profile,
 the tables, the batches with their metadata, the PNG figures and the run
 records are byte-identical to those of 3.3.2, wall-clock and provenance
@@ -1490,7 +1492,8 @@ scenario library; `CITATION.cff` and `CONTRIBUTING.md`; static QA (Aqua,
 ExplicitImports, JET) in the test suite. The package, module, and
 repository were renamed to DeepSpaceTelemetry on 2026-08-02.
 
-[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.2...HEAD
+[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.1...v3.3.2
 [3.3.1]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.2.1...v3.3.0
