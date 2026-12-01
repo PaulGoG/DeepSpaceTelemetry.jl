@@ -39,11 +39,24 @@ keyword values on indented lines, exceptions rendered compactly, no
 record opens the file anew (a few lines per batch), so the file can rotate
 to `name#k.log` at `retention.log_rotate_mb` between records. A record
 whose rotation or write fails is dropped with a line on `stderr`, since a
-throwing logger would terminate the task it logs for.
+throwing logger would terminate the task it logs for. A record with
+`maxlog = n` is written at most `n` times per logger, as by `ConsoleLogger`,
+and its `maxlog` is not printed.
 """
 struct CleanFileLogger <: Logging.AbstractLogger
     path::String
     rotate_bytes::Int
+    message_limits::Dict{Any,Int}
+    lock::ReentrantLock
+end
+
+function CleanFileLogger(path::AbstractString, rotate_bytes::Integer)
+    return CleanFileLogger(
+        String(path),
+        Int(rotate_bytes),
+        Dict{Any,Int}(),
+        ReentrantLock(),
+    )
 end
 
 Logging.min_enabled_level(::CleanFileLogger) = Logging.Info
@@ -91,6 +104,15 @@ function Logging.handle_message(
     line;
     kwargs...,
 )
+    maxlog = get(kwargs, :maxlog, nothing)
+    if maxlog isa Integer
+        remaining = lock(logger.lock) do
+            n = get!(logger.message_limits, id, Int(maxlog))
+            logger.message_limits[id] = n - 1
+            n
+        end
+        remaining <= 0 && return nothing
+    end
     text = message isa AbstractString ? strip_ansi(message) : string(message)
     try
         if isfile(logger.path) && filesize(logger.path) > logger.rotate_bytes
@@ -100,6 +122,7 @@ function Logging.handle_message(
             try
                 println(stream, "[", level, "] ", text)
                 for (k, v) in kwargs
+                    k === :maxlog && continue
                     println(stream, "    ", k, " = ", render_log_value(v))
                 end
             catch e

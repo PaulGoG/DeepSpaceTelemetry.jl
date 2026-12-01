@@ -20,6 +20,30 @@
     end
 end
 
+@testset "Clean file logger honours maxlog" begin
+    mktempdir() do dir
+        path = joinpath(dir, "x.log")
+        logger = Supervisor.CleanFileLogger(path, 10^6)
+        with_logger(logger) do
+            for _ in 1:3
+                @warn "repeated" maxlog = 1
+            end
+            for _ in 1:3
+                @warn "twice" maxlog = 2
+            end
+        end
+        text = read(path, String)
+        @test count("[Warn] repeated", text) == 1
+        @test count("[Warn] twice", text) == 2
+        @test !occursin("maxlog", text)
+        with_logger(logger) do
+            @info "plain" k = 1
+        end
+        text2 = read(path, String)
+        @test occursin("    k = 1", text2)
+    end
+end
+
 @testset "Supervisor log tee" begin
     mktempdir() do dir
         with_logger(NullLogger()) do
