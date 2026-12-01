@@ -579,7 +579,7 @@ end
         @test Metrology.record_end(dir) == m(11)
         TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
         open(joinpath(dir, "events_tx.csv"), "a") do io
-            write(io, "2035-01-01T06:20:00.0,RECO")
+            write(io, "2035-01-01T06:20:00.0,RECORDER,gap_end")
         end
         open(joinpath(dir, "component_events.csv"), "w") do io
             write(io, "SimTime,Component,Event\n2035-01-01T06:2")
@@ -587,6 +587,29 @@ end
         @test Metrology.recorder_spans(dir) == [(m(8), m(11))]
         @test Metrology.discarded_batches(dir) == 1
         @test Metrology.run_end(dir) == m(11)
+    end
+
+    # A run killed in the pre-population ends at the content instant its record
+    # reached, before the epoch: a batch generated at 05:50 and a recorder gap
+    # from 05:51, logged once that batch was complete at 05:54. One batch
+    # discarded.
+    mktempdir() do dir
+        fixture(dir, Tuple{Int,Int}[])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_tx_event(dir, m(-10), "ARCH_batch_1", "gen")
+        TelemetryCore.log_tx_event(dir, m(-9), "RECORDER", "gap_start")
+        @test Metrology.record_end(dir) == m(-6)
+        @test Metrology.recorder_spans(dir) == [(m(-9), m(-6))]
+        @test Metrology.discarded_batches(dir) == 1
+    end
+
+    # Killed between the pre-population and the mission phase: the last batch
+    # of the pre-population can end up to a segment past the epoch.
+    mktempdir() do dir
+        fixture(dir, Tuple{Int,Int}[])
+        touch(joinpath(dir, "RUN_ACTIVE"))
+        TelemetryCore.log_tx_event(dir, m(1), "ARCH_batch_7", "gen")
+        @test Metrology.record_end(dir) == m(1)
     end
 
     # A stop row is a clean end also on a run settled as RUN_ABORTED: gap from

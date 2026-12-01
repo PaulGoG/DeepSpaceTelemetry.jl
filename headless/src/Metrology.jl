@@ -637,14 +637,15 @@ carry content instants, which can lie ahead of the clock, and are left out.
 `holes.csv` is left out as well: post-processing declares the holes still
 open at the nominal mission end, whatever instant the run reached. Each file
 is read up to its last newline, so a line being written is ignored. The
-result lies between the mission epoch (`TelemetryCore.mission_epoch`), its
-value when the record holds no instant of the mission phase, and the
-nominal mission end (`TelemetryCore.mission_end` of the configuration
-snapshot). For an interrupted run it is a lower bound of the instant the
-mission clock reached, which may have advanced past the last logged row
-before the process stopped; within the first segment of the mission phase
-the last row of the pre-population, which carries a content instant up to
-one segment past the epoch, can lie ahead of the clock.
+result is at most the nominal mission end (`TelemetryCore.mission_end` of
+the configuration snapshot), and the mission epoch
+(`TelemetryCore.mission_epoch`) when the record holds no instant. The
+pre-population, which runs before the clock starts, logs content instants:
+a run killed during it ends before the epoch, at the instant its content
+reached, and its last row can lie up to one segment past the epoch. For an
+interrupted run the result is a lower bound of the instant the mission
+clock reached, which may have advanced past the last logged row before the
+process stopped.
 """
 function record_end(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)
@@ -686,12 +687,10 @@ function record_end(run_dir::String)
     # A recorder gap row is logged once the batch whose content starts at its
     # SimTime is complete.
     collect_instants!(tx, ["gap_start", "gap_end"]; batch = "RECORDER", offset = batch_span)
-    epoch = TelemetryCore.mission_epoch(cfg)
-    isempty(instants) && return epoch
-    # The pre-population writes content instants up to a segment past the
-    # epoch while the clock stands at it; a run killed before its mission phase
-    # has no instant beyond the epoch.
-    return clamp(maximum(instants), epoch, TelemetryCore.mission_end(cfg))
+    isempty(instants) && return TelemetryCore.mission_epoch(cfg)
+    # A run killed in the pre-population ends at a content instant before the
+    # epoch, the instant its record reached.
+    return min(maximum(instants), TelemetryCore.mission_end(cfg))
 end
 
 # Whether the process of a run was interrupted: RUN_ABORTED (written by

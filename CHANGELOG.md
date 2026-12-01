@@ -81,8 +81,9 @@ the run.
   `record_end` is the last instant the record reached, a lower bound of the
   clock: `holes.csv` is left out, since post-processing declares holes at the
   nominal end, and the `RECORDER` rows of `events_tx.csv` count at the end of
-  their batch. The count of discarded batches of an interrupted run is the
-  number the record proves, a lower bound. A pipeline that fails after a
+  their batch. The count of discarded batches of an interrupted run without
+  a `stop` row is the number the record proves, a lower bound; a `stop` row
+  of the emitter is a clean end whatever the sentinels say. A pipeline that fails after a
   complete mission phase is taken to end at the last instant of its record,
   at most one quiet interval before the horizon.
   `Supervisor.complete_run` marks an ended mission phase with
