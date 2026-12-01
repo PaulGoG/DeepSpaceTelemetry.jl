@@ -699,3 +699,140 @@ end
     @test segments == [(at(T - 2520), opening + Hour(8)), (opening + Day(1), done)]
     @test abs((done - (opening + Day(1) + Second(1800))).value) <= 2
 end
+
+@testset "Narrow profile features and window precedence at midnight" begin
+    T = 28800.0
+
+    # Composite Simpson rule on n (even) intervals: the reference integral.
+    function simpson(f, a, b; n = 2_000_000)
+        h = (b - a) / n
+        s = f(a) + f(b)
+        for i in 1:(n-1)
+            s += (isodd(i) ? 4 : 2) * f(a + i * h)
+        end
+        return s * h / 3
+    end
+
+    # Gaussian of σ = 0.005 (σT = 144 s): a piece much longer than the peak once
+    # integrated to zero between the nodes of the quadrature.
+    g(p) = exp(-((p - 0.5)^2) / (2 * 0.005^2))
+    function narrow(start)
+        return ChannelEffects.LinkModel(
+            TelemetryCore.VisibilityModel(start, Second(28800), "gaussian", 10.0, 0.005),
+        )
+    end
+    link = narrow(Time(23, 14, 30))
+    @test ChannelEffects.capacity_integral(
+        link,
+        DateTime(2035, 1, 1, 23, 14, 30),
+        DateTime(2035, 1, 2, 7, 14, 30),
+    ) ≈ simpson(s -> g(s / T), 0.0, T) atol = 1e-6
+
+    # A 10 s transfer from 23:00 completes at the root of the integrated profile
+    # measured from the opening of the pass.
+    lo, hi = 0.0, T
+    for _ in 1:50
+        mid = (lo + hi) / 2
+        simpson(s -> g(s / T), 0.0, mid; n = 200_000) < 10.0 ? (lo = mid) : (hi = mid)
+    end
+    s_ref = (lo + hi) / 2
+    done = ChannelEffects.transfer_completion(
+        link,
+        DateTime(2035, 1, 1, 23),
+        10.0,
+        DateTime(2035, 2, 1),
+    )
+    @test done !== nothing &&
+          abs(
+        (done - (DateTime(2035, 1, 1, 23, 14, 30) + Millisecond(round(Int, 1000 * s_ref)))).value,
+    ) <= 2
+
+    link8 = narrow(Time(8))
+    @test ChannelEffects.capacity_integral(
+        link8,
+        DateTime(2035, 1, 1, 8, 45, 11),
+        DateTime(2035, 1, 1, 16),
+    ) ≈ simpson(s -> g(s / T), 2711.0, T) atol = 1e-6
+
+    # Sigmoid of steepness 5000: the closed form T ln(cosh k) / k.
+    sig = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(28800), "sigmoid", 5000.0, 0.15),
+    )
+    @test ChannelEffects.capacity_integral(
+        sig,
+        DateTime(2035, 1, 1, 8),
+        DateTime(2035, 1, 1, 16),
+    ) ≈ T * (5000 - log(2) + log1p(exp(-10000.0))) / 5000 atol = 1e-6
+
+    # Gaussian of σ = 0.15: 600 s of work from 10:00 (offset 7200 s).
+    wide = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(28800), "gaussian", 10.0, 0.15),
+    )
+    # Not named h: the Simpson helper assigns its step to a local of that name.
+    g_wide(p) = exp(-((p - 0.5)^2) / (2 * 0.15^2))
+    lo, hi = 7200.0, T
+    for _ in 1:50
+        mid = (lo + hi) / 2
+        simpson(s -> g_wide(s / T), 7200.0, mid; n = 200_000) < 600.0 ? (lo = mid) :
+        (hi = mid)
+    end
+    s_ref = (lo + hi) / 2
+    done = ChannelEffects.transfer_completion(
+        wide,
+        DateTime(2035, 1, 1, 10),
+        600.0,
+        DateTime(2035, 2, 1),
+    )
+    @test abs(
+        (done - (DateTime(2035, 1, 1, 8) + Millisecond(round(Int, 1000 * s_ref)))).value,
+    ) <= 1
+
+    # The exception of 1 January is a 24 h pass from 20:00; the pass of 2 January,
+    # extended by 10 h at its seasonal peak, opens at 23:00 the day before;
+    # `active_window` takes the window of the calendar date first, so the exception
+    # holds the capacity until midnight and the pass of 2 January after it.
+    vis = TelemetryCore.VisibilityModel(
+        Time(4),
+        Second(8 * 3600),
+        "sine",
+        10.0,
+        0.15,
+        Second(10 * 3600),
+        365.25,
+        2.0,
+        Dict{Date,Tuple{Time,Second}}(Date(2035, 1, 1) => (Time(20), Second(24 * 3600))),
+        TelemetryCore.ContactWindow[],
+        TelemetryCore.ContactWindow[],
+    )
+    FT(s, P) = s / 2 - P / (4π) * sin(2π * s / P)
+    expected =
+        (FT(4 * 3600.0, 86400.0) - FT(3 * 3600.0, 86400.0)) +
+        (FT(2 * 3600.0, 64800.0) - FT(3600.0, 64800.0))
+    @test ChannelEffects.capacity_integral(
+        ChannelEffects.LinkModel(vis),
+        DateTime(2035, 1, 1, 23),
+        DateTime(2035, 1, 2, 1),
+    ) ≈ expected atol = 1e-9
+    @test TelemetryCore.active_window(vis, DateTime(2035, 1, 1, 23, 30)).start ==
+          DateTime(2035, 1, 1, 20)
+    @test TelemetryCore.active_window(vis, DateTime(2035, 1, 2, 0, 30)).start ==
+          DateTime(2035, 1, 1, 23)
+
+    # Monotone in the work near the end of a sine pass: below about 3 s from the
+    # end the capacity falls below 1e-7 of the peak and the work tolerance moves
+    # the instant by milliseconds.
+    link = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sine"),
+    )
+    F(s) = s / 2 - T / (4π) * sin(2π * s / T)
+    start = DateTime(2035, 1, 1, 8) + Second(round(Int, T - 2520))
+    instants = DateTime[]
+    for δ in 4.0:-0.001:3.0
+        W = F(T - δ) - F(T - 2520)
+        push!(
+            instants,
+            ChannelEffects.transfer_completion(link, start, W, DateTime(2035, 2, 1)),
+        )
+    end
+    @test issorted(instants)
+end

@@ -325,6 +325,22 @@ grid of the instants.
 const FILL_TIME_RESOLUTION_SEC = 1e-4
 
 """
+    FILL_TIME_TOLERANCE_SEC
+
+Newton correction, 10⁻⁵ s, below which the root search for the completion
+instant of a transfer in [`transfer_completion`](@ref) stops.
+"""
+const FILL_TIME_TOLERANCE_SEC = 1e-5
+
+"""
+    FILL_TIME_MAX_ITERATIONS
+
+Cap on the iterations of the root search for the completion instant of a
+transfer in [`transfer_completion`](@ref).
+"""
+const FILL_TIME_MAX_ITERATIONS = 100
+
+"""
     capacity_integral(link::LinkModel, a::DateTime, b::DateTime) -> Float64
 
 The integral ∫ₐᵇ c(t) dt of the effective capacity `c`, in seconds of
@@ -336,9 +352,12 @@ precedence of overlapping windows of adjacent dates changes. On each piece
 the window and the phase of each event are those at its midpoint, the
 capacity is smooth, and the quadrature meets an absolute tolerance of
 `WORK_TOLERANCE_SEC / 10` (10⁻¹⁰ s) and a relative tolerance of `4eps()`,
-the roundoff floor of a long piece. The continuous capacity agrees with
-[`effective_bandwidth`](@ref) at every instant of the millisecond grid
-inside a piece. `0.0` for `b <= a`.
+the roundoff floor of a long piece. The narrow features of the `gaussian`
+and `sigmoid` profiles (the peak, of width σ of the pass, and the edges, of
+width 1/k) are passed to the quadrature as interior points, so that a piece
+much longer than them is integrated as accurately as a short one. The
+continuous capacity agrees with [`effective_bandwidth`](@ref) at every
+instant of the millisecond grid inside a piece. `0.0` for `b <= a`.
 """
 function capacity_integral(link::LinkModel, a::DateTime, b::DateTime)
     b <= a && return 0.0
@@ -367,8 +386,12 @@ transfer interrupted by the end of a contact or by a blackout resumes at
 the next contact. The integral is taken piecewise between the window edges,
 the breakpoints of the disruption timeline and, under the daily generator,
 midnight, by adaptive Gauss–Kronrod quadrature to `WORK_TOLERANCE_SEC / 10`
-per piece ([`capacity_integral`](@ref)); the piece that completes the
-transfer is solved for `τ` by a safeguarded Newton iteration. A transfer
+per piece ([`capacity_integral`](@ref)); the narrow features of the
+`gaussian` and `sigmoid` profiles (the peak, of width σ of the pass, and the
+edges, of width 1/k) are passed to the quadrature as interior points, so
+that a piece much longer than them is integrated as accurately as a short
+one. The piece that completes the transfer is solved for `τ` by a
+safeguarded Newton iteration. A transfer
 whose work equals the capacity left in a contact window, within
 [`WORK_TOLERANCE_SEC`](@ref), completes at the end of that window. Returns
 `nothing` when the transfer does not complete before `horizon`; the result
@@ -517,9 +540,45 @@ function continuous_capacity(
     return v * f
 end
 
+# The narrow features of the pass profile of `w`, the peak of a `gaussian`
+# pass (progress ½ + jσ, j = −10 … 10) and the edges of a `sigmoid` pass
+# (progress j/k and 1 − j/k, j = 1 … 20), as offsets in seconds from the start
+# `p0` of a piece, strictly inside (x0, x1); sorted and unique. Empty for a
+# low-latency window and for the `sine` and `flat` profiles.
+function profile_points(
+    link::LinkModel,
+    w::TelemetryCore.ContactWindow,
+    p0::DateTime,
+    x0::Float64,
+    x1::Float64,
+)
+    points = Float64[]
+    w.low_latency && return points
+    vis = link.visibility
+    progress = if vis.profile == "gaussian"
+        σ = vis.gaussian_sigma
+        Float64[0.5 + j * σ for j in -10:10]
+    elseif vis.profile == "sigmoid"
+        k = vis.sigmoid_steepness
+        Float64[p for j in 1:20 for p in (j / k, 1 - j / k)]
+    else
+        return points
+    end
+    total = (w.stop - w.start).value / 1000
+    Δ = (p0 - w.start).value / 1000
+    for p in progress
+        0 < p < 1 || continue
+        s = p * total - Δ
+        x0 < s < x1 && push!(points, s)
+    end
+    return sort!(unique!(points))
+end
+
 # ∫ from `x0` to `x1` of the continuous capacity of the piece that starts at
 # `p0`, window `w` and event phases at `mid`; offsets in seconds from `p0`,
-# to the tolerances of `capacity_integral`.
+# to the tolerances of `capacity_integral`, the narrow features of the profile
+# (`profile_points`) as interior points. One warning when the error estimate
+# exceeds the tolerance.
 function piece_integral(
     link::LinkModel,
     w::TelemetryCore.ContactWindow,
@@ -528,28 +587,43 @@ function piece_integral(
     x0::Float64,
     x1::Float64,
 )
-    return quadgk(
-        y -> continuous_capacity(link, w, p0, mid, y),
-        x0,
-        x1;
-        atol = WORK_TOLERANCE_SEC / 10,
-        rtol = 4eps(),
-        maxevals = QUADRATURE_MAXEVALS,
-    )[1]
+    f = y -> continuous_capacity(link, w, p0, mid, y)
+    points = profile_points(link, w, p0, min(x0, x1), max(x0, x1))
+    atol = WORK_TOLERANCE_SEC / 10
+    rtol = 4eps()
+    lo, hi = minmax(x0, x1)
+    # Without interior points the call has a fixed arity.
+    I₊, E = if isempty(points)
+        quadgk(f, lo, hi; atol, rtol, maxevals = QUADRATURE_MAXEVALS)
+    else
+        quadgk(f, lo, points..., hi; atol, rtol, maxevals = QUADRATURE_MAXEVALS)
+    end
+    I = x0 <= x1 ? I₊ : -I₊
+    if E > max(atol, rtol * abs(I))
+        @warn(
+            "[LINK] The capacity integral over a piece of $(x1 - x0) s from $p0 " *
+            "did not reach its tolerance (error estimate $E s).",
+            maxlog = 1,
+        )
+    end
+    return I
 end
 
 # The offset x ∈ (0, len] at which G(x) = ∫₀ˣ c = r in the piece of length
 # `len` that starts at `p0` (window `w`, event phases at `mid`, integral `I`).
 # Safeguarded Newton iteration, rtsafe of Press et al., Numerical Recipes,
 # 3rd ed., §9.4: on the bracket [a, b] = [0, len] the Newton point
-# x + (r − G)/c(x) where it lies strictly inside the bracket, its midpoint
-# otherwise; G at each new point by one quadrature from 0, so that no
-# increments accumulate. Stops when the Newton correction (r − G)/c from the
-# new point is below a tenth of FILL_TIME_RESOLUTION_SEC (result: that
-# point), when the bracket is within FILL_TIME_RESOLUTION_SEC (result: its
-# upper end), or when the step falls below a tenth of it (result: the last
-# iterate). `len` when the piece holds the work
-# only within WORK_TOLERANCE_SEC.
+# x + (r − G)/c(x) where it lies strictly inside the bracket and its step is
+# at most half the step before the last one, the midpoint of the bracket
+# otherwise; G at each new point y by one quadrature from 0, so that no
+# increments accumulate. Stops when the Newton correction (r − G)/c from y is
+# within FILL_TIME_TOLERANCE_SEC (result: y plus that correction, clamped to
+# the bracket of the iteration), when the bracket is within
+# FILL_TIME_RESOLUTION_SEC (result: its upper end), when the step falls
+# within FILL_TIME_TOLERANCE_SEC (result: the last iterate), or after
+# FILL_TIME_MAX_ITERATIONS iterations (one warning; result: the upper end of
+# the bracket). `len` when the piece holds the work only within
+# WORK_TOLERANCE_SEC.
 function fill_offset(
     link::LinkModel,
     w::TelemetryCore.ContactWindow,
@@ -563,21 +637,31 @@ function fill_offset(
     a, b = 0.0, len
     x, G = 0.0, 0.0
     cx = continuous_capacity(link, w, p0, mid, x)
-    for _ in 1:100
+    dx = len     # the last step
+    dxold = len  # the step before it
+    for _ in 1:FILL_TIME_MAX_ITERATIONS
         newton = cx > 0 ? x + (r - G) / cx : NaN
-        y = a < newton < b ? newton : (a + b) / 2
+        bisect = !(a < newton < b) || abs(newton - x) > abs(dxold) / 2
+        y = bisect ? (a + b) / 2 : newton
         Gy = piece_integral(link, w, p0, mid, 0.0, y)
         cy = continuous_capacity(link, w, p0, mid, y)
-        # Converged: the Newton correction from y is below a tenth of the
-        # resolution.
-        cy > 0 && abs(Gy - r) <= cy * FILL_TIME_RESOLUTION_SEC / 10 && return y
+        # Converged: the Newton correction from y is within the tolerance; the
+        # bracket of this iteration bounds the result.
+        if cy > 0 && abs(Gy - r) <= cy * FILL_TIME_TOLERANCE_SEC
+            return clamp(y + (r - Gy) / cy, a, b)
+        end
         Gy < r ? (a = y) : (b = y)
-        step = abs(y - x)
+        dxold, dx = dx, abs(y - x)
         x, G, cx = y, Gy, cy
-        (b - a <= FILL_TIME_RESOLUTION_SEC || step <= FILL_TIME_RESOLUTION_SEC / 10) &&
-            break
+        b - a <= FILL_TIME_RESOLUTION_SEC && return b
+        dx <= FILL_TIME_TOLERANCE_SEC && return x
     end
-    return b - a <= FILL_TIME_RESOLUTION_SEC ? b : x
+    @warn(
+        "[LINK] The completion search in a piece from $p0 stopped after " *
+        "$FILL_TIME_MAX_ITERATIONS iterations (bracket $(b - a) s).",
+        maxlog = 1,
+    )
+    return b
 end
 
 # --- Config Builders ---
