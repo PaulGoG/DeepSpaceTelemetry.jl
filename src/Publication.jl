@@ -18,6 +18,9 @@ using Dates: now
 using SHA: sha256
 using TOML: TOML
 
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public export_publication_figures
+
 """
     export_publication_figures(run_dir::String; format = "pdf", column_width_mm = 178.0, export_dir = "") -> Vector{String}
 

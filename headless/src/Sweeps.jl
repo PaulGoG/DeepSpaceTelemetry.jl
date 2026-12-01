@@ -17,6 +17,9 @@ using Dates: now
 using Logging: NullLogger, with_logger
 using TOML: TOML
 
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public run_sweep
+
 """
     FIGURE_FREE_POST_PROCESSING
 

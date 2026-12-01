@@ -1153,12 +1153,18 @@ end
 end
 
 @testset "Samples per segment" begin
-    # 0.3 Hz × 5 s = 1.5 samples: accepted with a warning that states what
-    # the rounding breaks.
+    # 0.3 Hz × 5 s = 1.5 samples: refused, since the rows of the payload would
+    # no longer lie at (r − 1) / sample_rate; 0.4 Hz × 5 s = 2 is accepted.
     cfg = valid_test_cfg()
     cfg["physics"]["sample_rate"] = 0.3
     cfg["physics"]["segment_duration_sec"] = 5.0
-    @test any(contains("do not match the segments"), config_warnings(cfg))
+    err = try
+        TelemetryCore.validate_config(cfg)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("is not an integer", err.msg)
     cfg["physics"]["sample_rate"] = 0.4
     @test !any(contains("not an integer"), config_warnings(cfg))
 end

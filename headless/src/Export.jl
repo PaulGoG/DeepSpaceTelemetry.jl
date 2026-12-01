@@ -15,6 +15,9 @@ module Export
 
 using ..TelemetryCore: TelemetryCore
 
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public export_hdf5, hdf5_available
+
 """
     FORMAT_VERSION
 

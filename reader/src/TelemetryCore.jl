@@ -19,6 +19,9 @@ using LinearAlgebra: LinearAlgebra
 using SHA: SHA, sha256
 using TOML: TOML
 
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public load_config, tick_configuration, validate_config, run_directory, DATA_ROOT
+
 include("TelemetryCore/Layout.jl")
 include("TelemetryCore/Config.jl")
 include("TelemetryCore/Validation.jl")

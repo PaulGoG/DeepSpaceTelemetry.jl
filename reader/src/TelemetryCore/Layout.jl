@@ -41,12 +41,22 @@ const DATA_ROOT_VARIABLE = "DEEPSPACETELEMETRY_DATA"
 
 The data root a package rooted at `root` uses by default: the directory
 named by the environment variable [`DATA_ROOT_VARIABLE`](@ref) when it is set
-and not empty (made absolute), else `<root>/data`. A container or a cluster
-job sets the variable to a mounted volume.
+and not empty (made absolute). A copy installed by Pkg (its root inside the
+`packages` directory of a depot, [`inside_depot`](@ref)) uses
+`<first depot>/deepspacetelemetry/data`, outside the package directory that
+`Pkg.gc` removes with its version; the location is the same for every version
+and for an installed reader, so a run ID resolves across processes and
+upgrades. A checkout uses `<root>/data`. A container or a cluster job sets the
+variable to a mounted volume.
 """
 function default_data_root(root::AbstractString)
     dir = get(ENV, DATA_ROOT_VARIABLE, "")
-    return isempty(dir) ? joinpath(root, "data") : abspath(dir)
+    isempty(dir) || return abspath(dir)
+    if inside_depot(root)
+        depot = first(filter(!isempty, DEPOT_PATH))
+        return joinpath(abspath(depot), "deepspacetelemetry", "data")
+    end
+    return joinpath(root, "data")
 end
 
 """

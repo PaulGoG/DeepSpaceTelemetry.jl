@@ -9,6 +9,7 @@ DeepSpaceTelemetry.Supervisor.render_log_value
 DeepSpaceTelemetry.Supervisor.MissionPlan
 DeepSpaceTelemetry.Supervisor.mission_plan
 DeepSpaceTelemetry.Supervisor.stamp_external_provenance!
+DeepSpaceTelemetry.Supervisor.embed_schedule_csv!
 DeepSpaceTelemetry.Supervisor.record_generation_gap!
 DeepSpaceTelemetry.Supervisor.log_component_event!
 DeepSpaceTelemetry.Supervisor.apply_failure_policy!

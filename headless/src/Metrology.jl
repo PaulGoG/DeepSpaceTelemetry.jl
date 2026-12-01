@@ -19,6 +19,10 @@ using ..TelemetryCore: TelemetryCore
 using DataFrames: DataFrame, nrow
 using Dates: DateTime, Millisecond
 
+# Entry points for a consumer of a run that stopped early, versioned with the file
+# contract (Design Principles).
+public run_end, generation_end, receiver_end, discarded_batches
+
 """
     quantile_sorted(values::AbstractVector{<:Real}, p::Real) -> Float64
 
@@ -635,6 +639,20 @@ function generation_end(run_dir::String)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
     !isempty(emitter) && last(emitter)[2] in ("down", "stop") && return last(emitter)[1]
     return TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+end
+
+"""
+    receiver_end(run_dir::String) -> DateTime
+
+The instant up to which `mission_profile.csv`, which the receiver writes,
+describes the run: the `SimTime` of the receiver's last row in
+`component_events.csv` when that row is `down` or `stop`; otherwise (no row,
+or a restart) the end of the run ([`run_end`](@ref)).
+"""
+function receiver_end(run_dir::String)
+    receiver = lifecycle_rows(component_events(run_dir), "receiver")
+    !isempty(receiver) && last(receiver)[2] in ("down", "stop") && return last(receiver)[1]
+    return run_end(run_dir)
 end
 
 # The emitter outages [down, resume) of a run with events_tx table `tx`: a

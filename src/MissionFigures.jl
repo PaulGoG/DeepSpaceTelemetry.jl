@@ -10,6 +10,7 @@ module MissionFigures
 
 using ..TelemetryCore: TelemetryCore
 using ..ChannelEffects: ChannelEffects
+using ..Metrology: Metrology
 using ..PlotTheme
 using CairoMakie:
     Axis,
@@ -48,8 +49,8 @@ hours_since(t::DateTime, t0::DateTime) = Float64((t - t0).value) / TelemetryCore
     PlotContext
 
 Per-run inputs shared by the mission summary and the session figures: the
-metrics frame with its elapsed-hour axis, the mission epoch, the
-visibility and link models, the disruption, component-outage,
+metrics frame with its elapsed-hour axis, the mission epoch, the end of the
+run on that axis, the visibility and link models, the disruption, component-outage,
 low-latency and event-marker spans in plot coordinates, and the loss-panel
 policy. Built once by [`plot_context`](@ref).
 """
@@ -58,6 +59,7 @@ struct PlotContext
     df::DataFrame
     df_x::Vector{Float64}
     t_start::DateTime
+    x_end::Float64                              # end of the run [h since t_start]
     vis_model::TelemetryCore.VisibilityModel
     link_model::ChannelEffects.LinkModel
     disruption_spans::Vector{NTuple{3,Float64}} # (blackout start, blackout end, recovery end)
@@ -186,6 +188,16 @@ day ticks and disruption shading sit on mission-day boundaries; a snapshot
 without a parsable `start_sim_time` falls back to the first metrics row. A
 malformed disruption section warns and yields an empty timeline, and the
 post-processing continues.
+
+The axis ends at the end of the run ([`Metrology.run_end`](@ref)), not at the
+last metrics row. The profile is written on change, so its last values stand
+until the receiver's record ends ([`Metrology.receiver_end`](@ref)): when that
+instant follows the last row, the frame of the figures carries a copy of the
+last row at it, never beyond the end of the run. Open recorder overflows close
+at the end of generation ([`Metrology.generation_end`](@ref)), the other open
+spans at the end of the run. The profile on disk is not changed. When the end
+of the run cannot be determined from the run directory, the figures end at the
+last metrics row, with a warning.
 """
 function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
     vis_model = TelemetryCore.visibility_model(cfg)
@@ -204,7 +216,28 @@ function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
     sim_start === nothing &&
         @warn "[POST] start_sim_time \"$start_text\" of the run snapshot is not an ISO-8601 datetime; anchoring the time axis at the first metrics row."
     t_start = something(sim_start, df.SimTime[1])
-    df_x = [hours_since(t, t_start) for t in df.SimTime]
+    t_run, t_gen, t_rec = try
+        (
+            Metrology.run_end(run_dir),
+            Metrology.generation_end(run_dir),
+            Metrology.receiver_end(run_dir),
+        )
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "[POST] The end of the run could not be determined from the run directory; the figures end at the last metrics row." exception =
+            e
+        t_last = DateTime(df.SimTime[end])
+        (t_last, t_last, t_last)
+    end
+    # Hold row: the last recorded values stand until the receiver's record ends.
+    frame = df
+    if t_rec > df.SimTime[end]
+        hold = df[end:end, :]
+        hold.SimTime[1] = min(t_rec, t_run)
+        frame = vcat(df, hold)
+    end
+    df_x = [hours_since(t, t_start) for t in frame.SimTime]
+    x_end = max(hours_since(t_run, t_start), df_x[end])
     disruption_spans = [
         (
             hours_since(ev.start_time, t_start),
@@ -217,7 +250,12 @@ function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
     # The Lost strip is drawn whenever the loss channel was enabled, empty or
     # not, and for legacy runs that recorded losses without a config snapshot.
     loss_enabled = Bool(get(get(cfg, "packet_loss", Dict{String,Any}()), "enabled", false))
-    recorder_spans = generation_gap_spans(run_dir, t_start, maximum(df_x), "RECORDER")
+    recorder_spans = generation_gap_spans(
+        run_dir,
+        t_start,
+        min(hours_since(t_gen, t_start), x_end),
+        "RECORDER",
+    )
     recorder_capacity =
         isempty(recorder_spans) ? NaN :
         try
@@ -229,17 +267,18 @@ function plot_context(run_dir::String, df::DataFrame, cfg::AbstractDict)
         end
     return PlotContext(
         run_dir,
-        df,
+        frame,
         df_x,
         t_start,
+        x_end,
         vis_model,
         ChannelEffects.LinkModel(vis_model, disruptions),
         disruption_spans,
-        component_outage_spans(run_dir, t_start, maximum(df_x)),
-        generation_gap_spans(run_dir, t_start, maximum(df_x), "SCHEDULED"),
+        component_outage_spans(run_dir, t_start, x_end),
+        generation_gap_spans(run_dir, t_start, x_end, "SCHEDULED"),
         recorder_spans,
         recorder_capacity,
-        low_latency_spans(vis_model, t_start, maximum(df_x)),
+        low_latency_spans(vis_model, t_start, x_end),
         marker_times(run_dir, t_start),
         has_loss_cols,
         (loss_enabled && has_loss_cols) || any_lost,
@@ -951,7 +990,7 @@ function plot_mission_summary(
     df, df_x = ctx.df, ctx.df_x
     # Floor at one hour: a single-row (or sub-hour) profile would otherwise
     # produce degenerate axis limits and crash the renderer.
-    max_x_h = max(df_x[end], 1.0)
+    max_x_h = max(ctx.x_end, 1.0)
     tick_vals_h, tick_labels, time_label = mission_time_ticks(max_x_h)
     daily_mean = max_x_h / 24 > SUMMARY_DAILY_MEAN_DAYS
     capacity =
@@ -1197,7 +1236,7 @@ function plot_session(
     suffix::String = "",
 )
     df = ctx.df
-    max_x_h = max(ctx.df_x[end], 1.0)
+    max_x_h = max(ctx.x_end, 1.0)
     min_sess_dt = window.start
     max_sess_dt = window.stop
     min_sess_h = hours_since(min_sess_dt, ctx.t_start)
@@ -1657,7 +1696,7 @@ function generate_mission_plots(
     end
     t_end =
         ctx.t_start +
-        Millisecond(round(Int, TelemetryCore.MS_PER_HOUR * max(ctx.df_x[end], 1.0)))
+        Millisecond(round(Int, TelemetryCore.MS_PER_HOUR * max(ctx.x_end, 1.0)))
     stems = session_figure_stems(ctx.vis_model, ctx.t_start, t_end)
     chosen = stems[evenly_spaced(length(stems), selection.cap)]
     for (stem, window) in chosen

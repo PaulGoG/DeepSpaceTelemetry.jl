@@ -1838,6 +1838,17 @@ millisecond (contact-window and low-latency-period lengths).
 hours_period(hours::Float64) = Millisecond(round(Int, MS_PER_HOUR * hours))
 
 """
+    schedule_csv_path(name::AbstractString) -> String
+
+The file named by `contacts.schedule_csv`: `name` itself when it is
+absolute or names an existing file relative to the working directory,
+otherwise `name` under the project root (`PROJECT_ROOT[]`). The file need
+not exist; [`contacts_settings`](@ref) reports a missing one.
+"""
+schedule_csv_path(name::AbstractString) =
+    String(isabspath(name) || isfile(name) ? name : joinpath(PROJECT_ROOT[], name))
+
+"""
     contacts_settings(cfg::AbstractDict) -> ContactsSettings
 
 Validated `[contacts]` section: the ground-contact schedule layered on the
@@ -1917,9 +1928,7 @@ function contacts_settings(cfg::AbstractDict)
         push!(passes, ContactWindow(start, start + hours_period(hours)))
     end
     if !isempty(schedule_csv)
-        path =
-            isabspath(schedule_csv) || isfile(schedule_csv) ? schedule_csv :
-            joinpath(PROJECT_ROOT[], schedule_csv)
+        path = schedule_csv_path(schedule_csv)
         isfile(path) || config_error("[CONFIG] contacts.schedule_csv not found: $path")
         header = strip.(split(readline(path), ','))
         df =

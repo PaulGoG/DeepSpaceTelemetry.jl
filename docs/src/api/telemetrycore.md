@@ -54,6 +54,7 @@ DeepSpaceTelemetry.TelemetryCore.BANDWIDTH_PROFILES
 DeepSpaceTelemetry.TelemetryCore.hours_period
 DeepSpaceTelemetry.TelemetryCore.ContactWindow
 DeepSpaceTelemetry.TelemetryCore.ContactsSettings
+DeepSpaceTelemetry.TelemetryCore.schedule_csv_path
 DeepSpaceTelemetry.TelemetryCore.contacts_settings
 DeepSpaceTelemetry.TelemetryCore.EventMarker
 DeepSpaceTelemetry.TelemetryCore.event_marker_settings

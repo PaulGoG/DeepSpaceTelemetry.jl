@@ -22,11 +22,15 @@ using ..Receiver
 using ..Masks
 using ..Metrology
 using ..Export
+using CSV: CSV
 using DataFrames: DataFrame
 using Dates: Dates, DateTime, Millisecond, now
 using Logging: Logging, current_logger, with_logger
 using LoggingExtras: TeeLogger
 using SHA: sha256
+
+# Entry points of the driver, versioned with the file contract (Design Principles).
+public run_mission, complete_run, figure_backend_loaded
 
 # --- Component logging ---
 
@@ -249,6 +253,43 @@ function stamp_external_provenance!(
 end
 
 """
+    embed_schedule_csv!(cfg::AbstractDict) -> AbstractDict
+
+Replaces a `contacts.schedule_csv` of `cfg` by the passes it lists. The
+run's snapshot then holds the passes it used as `[[contacts.passes]]`
+(`start` as read, `duration_hours`, in file order), `schedule_csv` emptied,
+and under `[provenance]` the resolved path (`schedule_csv_path`) and the
+SHA-256 of the file (`schedule_csv_sha256`); post-processing and readers
+use the passes of the run, and the configuration hash identifies the pass
+list. `cfg["contacts"]` is replaced by a copy, so a `contacts` table shared
+with the caller is not mutated; `cfg["provenance"]` must exist. Without a
+schedule CSV, `cfg` is returned unchanged.
+"""
+function embed_schedule_csv!(cfg::AbstractDict)
+    name = get(get(cfg, "contacts", Dict{String,Any}()), "schedule_csv", "")
+    (name isa AbstractString && !isempty(name)) || return cfg
+    path = TelemetryCore.schedule_csv_path(name)
+    header = strip.(split(readline(path), ','))
+    table =
+        "Start" in header ?
+        CSV.read(path, DataFrame; types = Dict(:Start => String), stringtype = String) :
+        CSV.read(path, DataFrame; stringtype = String)
+    passes = Any[
+        Dict{String,Any}(
+            "start" => String(r.Start),
+            "duration_hours" => Float64(r.DurationHours),
+        ) for r in eachrow(table)
+    ]
+    cfg["contacts"] = merge(
+        Dict{String,Any}(cfg["contacts"]),
+        Dict{String,Any}("passes" => passes, "schedule_csv" => ""),
+    )
+    cfg["provenance"]["schedule_csv_path"] = path
+    cfg["provenance"]["schedule_csv_sha256"] = bytes2hex(sha256(read(path)))
+    return cfg
+end
+
+"""
     mission_plan(cfg::Dict{String,Any}; run_id = "") -> MissionPlan
 
 Validates `cfg` (safe intervals, then the storage budget), builds the
@@ -279,6 +320,7 @@ function mission_plan(cfg::Dict{String,Any}; run_id::AbstractString = "")
     physics = TelemetryCore.physics_settings(cfg)
     payload_origin = Emitter.instrument_epoch(start_sim, downtime_days)
     cfg["provenance"] = Dict{String,Any}("payload_origin" => string(payload_origin))
+    embed_schedule_csv!(cfg)
     if physics.data_source == "external"
         stamp_external_provenance!(cfg, physics, mission_days + downtime_days)
     end

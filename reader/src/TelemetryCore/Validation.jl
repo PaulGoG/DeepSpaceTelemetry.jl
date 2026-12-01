@@ -183,9 +183,9 @@ function validate_config(cfg::AbstractDict)
     physics = physics_settings(cfg)
     segment_duration_sec = physics.segment_duration_sec
     n_samples = physics.sample_rate * segment_duration_sec
-    if !isapprox(n_samples, round(n_samples); atol = 1e-9)
-        @warn "[CONFIG] sample_rate × segment_duration_sec = $n_samples is not an integer: a segment is written with $(round(Int, n_samples)) samples, so the payload rows no longer lie at (r − 1) / sample_rate, and the row intervals of masks/gaps.csv, holes.csv and label_spans.csv, which follow that rule, do not match the segments. Choose a segment duration that holds a whole number of samples."
-    end
+    isapprox(n_samples, round(n_samples); atol = 1e-9) || config_error(
+        "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples is not an integer: a segment would hold $(round(Int, n_samples)) samples, and the payload rows would no longer lie at (r − 1) / sample_rate, as the row tables (masks/gaps.csv, holes.csv, label_spans.csv) and the payload_row stamps require. Choose values whose product is an integer.",
+    )
     if physics.data_source == "external"
         ext_path =
             isabspath(physics.external_data_path) ? physics.external_data_path :
