@@ -368,6 +368,25 @@
                   completed[1].sim_time == DateTime(2035, 1, 1, 6, 8) &&
                   completed[1].attempt == 0
             @test cursor.offset == filesize(rx_path)
+            # Ended run: a lone line without newline that is not yet the whole
+            # header stays ahead of the cursor, with one warning, and is adopted
+            # as the header once the line is complete.
+            ended = open_with("RUN_COMPLETE")
+            write(rx_path, "SimTime,Batch,Ev")
+            cursor = RunAdapter.FeedCursor(ended, :arrivals)
+            @test isempty(warned(cursor))
+            open(io -> write(io, "ent,Attempt\n" * row1 * "\n"), rx_path, "a")
+            adopted = quiet(cursor)
+            @test length(adopted) == 1 && adopted[1].batch == "LIVE_batch_1"
+            # The five-argument constructor converts its arguments.
+            c = RunAdapter.FeedCursor(
+                rx_path,
+                :arrivals,
+                SubString("SimTime,Batch,Event,Attempt"),
+                Int32(0),
+                0,
+            )
+            @test c isa RunAdapter.FeedCursor
         end
         # The descriptor names the run, the producer, and the products with
         # their hashes.

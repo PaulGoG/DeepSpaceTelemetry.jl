@@ -660,7 +660,8 @@ are mutually exclusive, and the pair fixes the capacity in batches per hour
 through the batch content span of `[physics]`. `nominal_batch_transfer_sec`
 is the transfer time of one batch at full capacity; `catch_up_ratio`
 (downlink over production rate) and `onboard_data_rate_kbps` are `NaN` in
-the batches-per-hour form. A transfer time that is not positive is refused.
+the batches-per-hour form. A transfer time that is not positive and finite,
+or a rate that is not finite, is refused.
 
 Bounds raise `[CONFIG]` errors. Absent keys take their defaults, so the
 snapshot of an older run still reads; [`validate_config`](@ref) applies the
@@ -743,8 +744,14 @@ function telemetry_settings(cfg::AbstractDict)
         catch_up_ratio = NaN
         onboard_data_rate_kbps = NaN
     end
-    nominal_batch_transfer_sec > 0.0 || config_error(
-        "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s: a transfer needs a positive time (the ratio onboard_data_rate_kbps / downlink_kbps underflows).",
+    # A ratio of the rate pair can underflow to zero, or exceed the floating-
+    # point range, and an infinite on-board rate gives an infinite time.
+    isfinite(nominal_batch_transfer_sec) && nominal_batch_transfer_sec > 0.0 ||
+        config_error(
+            "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s: a transfer needs a positive, finite time.",
+        )
+    isfinite(max_batches_per_hour) || config_error(
+        "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s, a rate of $max_batches_per_hour batches per hour: the rate must be finite.",
     )
     bandwidth_profile =
         checked_string(get(tel, "bandwidth_profile", "sine"), "telemetry.bandwidth_profile")

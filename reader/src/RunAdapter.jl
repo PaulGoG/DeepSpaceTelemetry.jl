@@ -716,10 +716,21 @@ mutable struct FeedCursor
     reported::Int
 end
 
-FeedCursor(path::String, feed::Symbol, header::String, offset::Int, rows::Int) =
-    FeedCursor(path, feed, header, offset, rows, -1)
+FeedCursor(
+    path::AbstractString,
+    feed::Symbol,
+    header::AbstractString,
+    offset::Integer,
+    rows::Integer,
+) = FeedCursor(String(path), feed, String(header), Int(offset), Int(rows), -1)
 
 const FEED_FILES = (arrivals = "events_rx.csv", holes = "holes.csv")
+
+# The header line the pipeline writes for each feed.
+const FEED_HEADERS = (
+    arrivals = "SimTime,Batch,Event,Attempt",
+    holes = join(TelemetryCore.HOLE_FEED_COLUMNS, ","),
+)
 
 function FeedCursor(run::RunHandle, feed::Symbol)
     haskey(FEED_FILES, feed) || throw(
@@ -799,9 +810,16 @@ function next_rows!(cursor::FeedCursor)
     start = 1
     if isempty(cursor.header)
         if stop === nothing
-            # A single line without newline: the header alone.
-            cursor.header = line
-            cursor.offset = size_read
+            # A single line without newline: the header alone when it is the
+            # feed's header, a header being written otherwise.
+            if line == FEED_HEADERS[cursor.feed]
+                cursor.header = line
+                cursor.offset = size_read
+            elseif cursor.reported != size_read
+                @warn "[ADAPTER] $(basename(cursor.path)) ends in an incomplete row " *
+                      "($(length(open_line)) bytes) although the run has ended: left out."
+                cursor.reported = size_read
+            end
             return DataFrame()
         end
         eol = findfirst(==(UInt8('\n')), bytes)::Int

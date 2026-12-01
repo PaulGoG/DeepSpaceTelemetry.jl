@@ -842,6 +842,23 @@ end
     @test err isa ArgumentError
     @test occursin(r"transfer time of 0\.0 s", err.msg)
     @test_throws ArgumentError TelemetryCore.telemetry_settings(cfg)
+    # An infinite transfer time delivers nothing; a subnormal one gives an
+    # infinite rate.
+    for (downlink, onboard) in ((230.0, Inf), (1.0e300, 1.0e-10))
+        cfg = valid_test_cfg()
+        delete!(cfg["telemetry"], "max_batches_per_hour")
+        cfg["telemetry"]["downlink_kbps"] = downlink
+        cfg["telemetry"]["onboard_data_rate_kbps"] = onboard
+        err = try
+            TelemetryCore.telemetry_settings(cfg)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin(r"transfer time", err.msg)
+        @test_throws ArgumentError TelemetryCore.telemetry_settings(cfg)
+    end
 end
 
 @testset "Non-finite configuration values" begin

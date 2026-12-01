@@ -463,7 +463,7 @@ function supervise_ticks!(
         heartbeats = heartbeats,
         should_stop = () -> stop_flag[] || isfile(halt_path),
     )
-    # A clock stopped before its horizon: a stop row per component still running.
+    # A clock stopped before its horizon: a stop row per component not down.
     if !TelemetryCore.horizon_reached(clock)
         for name in sort!(collect(keys(spawners)))
             name in stayed_down || log_component_event!(run_dir, clock, name, "stop")
