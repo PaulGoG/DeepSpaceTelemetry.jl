@@ -23,11 +23,13 @@ change.
   failure. The rows give the end of a stopped run; the metrics profile is
   change-driven, and its last row precedes the stop while the counters stay
   unchanged, as they do while the recorder is full. A run that reaches its
-  horizon has none, and a process that was killed leaves none.
+  horizon has none, a process that was killed leaves none, and neither does
+  a run whose components are both down.
 - `Metrology.run_end`, the instant of the `stop` rows, the later failure
   when both components are down, or the nominal mission end otherwise, and
-  `Metrology.generation_end`, the last `down` or `stop` row of the emitter,
-  or the mission end otherwise.
+  `Metrology.generation_end`, the instant of the emitter's last lifecycle
+  row when that row is `down` or `stop`, or the mission end otherwise (no
+  row, or a last `restart`).
 - `ChannelEffects.capacity_integral`, the link capacity integrated between
   two instants, with the constants `QUADRATURE_MAXEVALS` and
   `FILL_TIME_RESOLUTION_SEC`.
@@ -39,12 +41,16 @@ change.
   `ChannelEffects.transfer_completion` integrates piecewise between window
   edges, disruption breakpoints and, under the daily generator, midnight,
   by adaptive Gauss–Kronrod quadrature (QuadGK) to 10⁻¹⁰ s of work per
-  piece, and solves the completing piece by a safeguarded Newton iteration
-  to 10⁻⁵ s; the instants lie on the millisecond grid and are monotone in
-  the work. An error ε in the work moves an instant by ε/c(τ), and near a
-  quadratic zero of the capacity, at the edges of a `sine` pass, by
-  (3ε/κ)^{1/3}; below 10⁻⁶ of the peak capacity the error exceeds the
-  millisecond. The midpoint rule with 60 s steps of 3.3.2 completed up to
+  piece, the peak of a `gaussian` and the edges of a `sigmoid` profile
+  given to the quadrature as interior points, and solves the completing
+  piece by rtsafe, Newton's iteration safeguarded by bisection, to 10⁻⁵ s,
+  or to a bracket of 10⁻⁴ s where the capacity vanishes; the instants lie on
+  the millisecond grid. An error ε in the work moves an instant by ε/c(τ),
+  and near a quadratic zero of the capacity, at the edges of a `sine` pass,
+  by (3ε/κ)^{1/3}; below 10⁻⁶ of the peak capacity the error exceeds the
+  millisecond, and there, in the last seconds of a `sine` pass, two
+  transfers whose works differ by less than the tolerance can complete in
+  the reverse order by a few milliseconds. The midpoint rule with 60 s steps of 3.3.2 completed up to
   82 s late in the last two minutes of an 8 h `sine` pass, later for less
   work. A transfer whose exact completion fell within the error of the rule
   before the end of a pass or the onset of a full blackout was carried to
@@ -57,12 +63,12 @@ change.
   its next wakeup, one segment later.
 - QuadGK (MIT) enters the dependencies of the headless package. An existing
   clone runs `Pkg.resolve()` in every environment that takes a package by
-  path (`scripts`, `docs`, `bench`, `test`, `deploy`, `headless/test`), as
-  CONTRIBUTING states.
+  path (the root, `scripts`, `docs`, `bench`, `test`, `deploy`,
+  `headless/test`), as CONTRIBUTING states.
 
 ### Fixed
-- On a run stopped before its horizon, and for an emitter that stayed down
-  or restarted inside an overflow, the count of discarded batches
+- On a run stopped before its horizon, and on any run with an emitter
+  failure inside a recorder overflow, the count of discarded batches
   (`discarded`, `fraction_within_resolved`), `Due` of `delivery_delay.csv`
   and the Kaplan–Meier censoring of `alert_latency.csv` follow the end of
   the run. `Due` is judged against `Metrology.run_end` and the censoring
@@ -76,24 +82,33 @@ change.
   The gap table and `holes.csv` keep the nominal mission end, as the
   contract states: on a stopped run the `recorder` row of `masks/gaps.csv`
   runs to the nominal end, while `discarded` counts to the end of
-  generation. Runs before 3.4.0 hold no `stop` rows and are evaluated with
-  the nominal end, as before; the products of runs that reach their
-  horizon are unchanged.
+  generation. A run without `component_events.csv` gives the products of
+  3.3.2. A run of an earlier release post-processed again holds no `stop`
+  rows: a halted one is evaluated with the nominal end, as before, while an
+  emitter failure inside an overflow, or both components down, enter the
+  count, `Due` and the censoring as on a run of 3.4.0, whether or not the
+  run reached its horizon.
 - On a run whose terminal sentinel stands, the adapter reads a last line
-  without newline when it is a complete row of the feed. A line that is not
-  complete is left out with a warning, once per size of the file, and stays
-  ahead of the cursor, so that it is read once the producer completes it;
-  post-processing run again on an ended run appends to `holes.csv`. On an
-  active run nothing changes. `FeedCursor` has a field `reported`; the
-  five-argument constructor remains.
+  without newline when it is a complete row of the feed, and a lone line
+  when it is the feed's header. A line that is not complete is left out
+  with a warning, once per size of the file for a cursor (the whole-file
+  forms read with a new cursor at every call), and stays ahead of the
+  cursor, so that it is read once the producer completes it;
+  post-processing run again by hand on an ended run appends to
+  `holes.csv`. A row cut within the decimals of its last instant, or the
+  digits of its last count, has the form of a complete one and is read as
+  it stands. On an active run nothing changes. `FeedCursor` has a field
+  `reported`; the five-argument constructor remains.
 - The count of batches needed in flight, the capacity of a pass and the
   daily production are printed through `TelemetryCore.count_text`: a rate
   beyond the integer range (10³⁰ batches/h) validates and runs. 3.3.2
   ended in an `InexactError` in `validate_config` (in-flight count above
   9.2·10¹⁸) or in the mission banner after the run directory existed
-  (capacity of a pass above 9.2·10¹⁸). A rate pair whose ratio underflows
-  to a transfer time of zero is refused with a `[CONFIG]` error; 3.3.2
-  aborted the run in the receiver.
+  (capacity of a pass above 9.2·10¹⁸). A rate pair that gives a transfer
+  time of zero (its ratio underflows), an infinite one (an infinite
+  on-board rate) or an infinite rate (a subnormal transfer time) is refused
+  with a `[CONFIG]` error; 3.3.2 aborted the first in the receiver and ran
+  the second without delivering a batch.
 
 ### Removed
 - `ChannelEffects.linear_fill_time` and the keyword `step_sec` of

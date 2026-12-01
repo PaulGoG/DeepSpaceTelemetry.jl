@@ -257,10 +257,13 @@ lifecycle `RUN_COMPLETE` replaces it, also after a component failure, the
 `abort` policy or a `HALT`: the sentinel marks the end of writing, not a
 full-length record. Since 3.4.0 a run whose clock stopped before its
 horizon carries `stop` rows in `component_events.csv`, and their instant is
-the end of the run. For a run before 3.4.0, the last `SimTime` of
-`mission_profile.csv` compared with the anchor's `horizon_sim` tells a
-truncated record, but not the instant of the stop: the profile is
-change-driven, and its last row can precede the stop by hours.
+the end of the run; a run whose two components are down holds their two
+`down` rows instead, and the later of them is the end. For a run before
+3.4.0 the last `SimTime` of `mission_profile.csv` against the anchor's
+`horizon_sim` is a hint only: the profile is change-driven, and its last
+row precedes the end of the run while the counters stay unchanged, as they
+do while the recorder is full, on a run that stopped early and on one that
+did not.
 `RUN_ABORTED` replaces `RUN_ACTIVE` instead when an
 exception ends the pipeline. A consumer may treat either terminal sentinel
 as the signal to switch from tailing to batch processing.
@@ -542,12 +545,13 @@ end
 
 Each cursor reads the bytes appended since its last call and leaves a line
 still being written for the next one. Once a terminal sentinel stands (read
-before the feed), a last line without newline is no longer being written:
-since 3.4.0 it is read when it is a complete row of the feed, and otherwise
-left out with a warning, once per size of the file, and kept ahead of the
-cursor, so that it is read once the producer completes it, as
-post-processing run again on an ended run appends to `holes.csv`. On an
-active run nothing changes. The permanent holes come from
+before the feed), the pipeline writes no further line: since 3.4.0 a last
+line without newline is read when it is a complete row of the feed (a row
+cut within the decimals of its last instant has that form), and otherwise
+left out with a warning, once per size of the file for a cursor, and kept
+ahead of the cursor, so that it is read once it is completed, as when
+post-processing is run again by hand on an ended run and appends to
+`holes.csv`. On an active run nothing changes. The permanent holes come from
 `holes.csv`, where the producer declares each lost or pruned batch and each
 generation gap as it occurs. A consumer that reads the files directly pairs
 the `gap_start` / `gap_end` rows of `events_tx.csv` instead: each
