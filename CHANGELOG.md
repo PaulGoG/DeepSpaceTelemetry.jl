@@ -31,8 +31,9 @@ change.
   row when that row is `down` or `stop`, or the mission end otherwise (no
   row, or a last `restart`).
 - `ChannelEffects.capacity_integral`, the link capacity integrated between
-  two instants, with the constants `QUADRATURE_MAXEVALS` and
-  `FILL_TIME_RESOLUTION_SEC`.
+  two instants, with the constants `QUADRATURE_MAXEVALS`,
+  `FILL_TIME_RESOLUTION_SEC`, `FILL_TIME_TOLERANCE_SEC` and
+  `FILL_TIME_MAX_ITERATIONS`.
 - `TelemetryCore.count_text`, which prints a count that may exceed the
   integer range.
 
@@ -47,24 +48,29 @@ change.
   or to a bracket of 10⁻⁴ s where the capacity vanishes; the instants lie on
   the millisecond grid. An error ε in the work moves an instant by ε/c(τ),
   and near a quadratic zero of the capacity, at the edges of a `sine` pass,
-  by (3ε/κ)^{1/3}; below 10⁻⁶ of the peak capacity the error exceeds the
-  millisecond, and there, in the last seconds of a `sine` pass, two
-  transfers whose works differ by less than the tolerance can complete in
-  the reverse order by a few milliseconds. The midpoint rule with 60 s steps of 3.3.2 completed up to
+  by (3ε/κ)^{1/3}, with ε the tolerance of the quadrature. On an 8 h `sine`
+  pass the instants are exact on the millisecond grid up to 3 s before its
+  end; in the last 3 s, where the capacity is below 10⁻⁷ of the peak, they
+  lie within a few milliseconds, and in the last 0.3 s, where the capacity
+  left in the pass is itself below the tolerance, within about 0.1 s.
+  There two transfers whose works differ by less than the tolerance can
+  complete in the reverse order. The midpoint rule with 60 s steps of
+  3.3.2 completed up to
   82 s late in the last two minutes of an 8 h `sine` pass, later for less
   work. A transfer whose exact completion fell within the error of the rule
   before the end of a pass or the onset of a full blackout was carried to
   the next pass or past the blackout, and one that needed slightly more
   than the capacity left before a blackout completed at its onset. A
-  transfer costs 2 to 10 µs of computation. The effect on the shipped
+  transfer costs 3 (flat) to 16 (sine) µs of computation. The effect on the shipped
   scenarios is stated above.
 - The emitter tests its stop condition once per clock instant, before the
   segment due there. A `HALT` that appears during its turn takes effect at
   its next wakeup, one segment later.
 - QuadGK (MIT) enters the dependencies of the headless package. An existing
   clone runs `Pkg.resolve()` in every environment that takes a package by
-  path (the root, `scripts`, `docs`, `bench`, `test`, `deploy`,
-  `headless/test`), as CONTRIBUTING states.
+  path or holds the headless package (the root, `headless`, `scripts`,
+  `docs`, `bench`, `test`, `deploy`, `headless/test`), as CONTRIBUTING
+  states.
 
 ### Fixed
 - On a run stopped before its horizon, and on any run with an emitter

@@ -726,7 +726,7 @@ end
         link,
         DateTime(2035, 1, 1, 23, 14, 30),
         DateTime(2035, 1, 2, 7, 14, 30),
-    ) ≈ simpson(s -> g(s / T), 0.0, T) atol = 1e-6
+    ) ≈ simpson(s -> g(s / T), 0.0, T) atol = 1e-8
 
     # A 10 s transfer from 23:00 completes at the root of the integrated profile
     # measured from the opening of the pass.
@@ -752,7 +752,7 @@ end
         link8,
         DateTime(2035, 1, 1, 8, 45, 11),
         DateTime(2035, 1, 1, 16),
-    ) ≈ simpson(s -> g(s / T), 2711.0, T) atol = 1e-6
+    ) ≈ simpson(s -> g(s / T), 2711.0, T) atol = 1e-8
 
     # Sigmoid of steepness 5000: the closed form T ln(cosh k) / k.
     sig = ChannelEffects.LinkModel(
@@ -762,7 +762,7 @@ end
         sig,
         DateTime(2035, 1, 1, 8),
         DateTime(2035, 1, 1, 16),
-    ) ≈ T * (5000 - log(2) + log1p(exp(-10000.0))) / 5000 atol = 1e-6
+    ) ≈ T * (5000 - log(2) + log1p(exp(-10000.0))) / 5000 atol = 1e-9
 
     # Gaussian of σ = 0.15: 600 s of work from 10:00 (offset 7200 s).
     wide = ChannelEffects.LinkModel(

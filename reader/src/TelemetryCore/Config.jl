@@ -731,6 +731,7 @@ function telemetry_settings(cfg::AbstractDict)
         max_batches_per_hour = 3600.0 / nominal_batch_transfer_sec
         catch_up_ratio = downlink_kbps / onboard_kbps
         onboard_data_rate_kbps = onboard_kbps
+        source = "telemetry.downlink_kbps = $downlink_kbps and telemetry.onboard_data_rate_kbps = $onboard_kbps give"
     else
         max_batches_per_hour = checked_number(
             get(tel, "max_batches_per_hour", 20.0),
@@ -743,15 +744,17 @@ function telemetry_settings(cfg::AbstractDict)
         nominal_batch_transfer_sec = 3600.0 / max_batches_per_hour
         catch_up_ratio = NaN
         onboard_data_rate_kbps = NaN
+        source = "telemetry.max_batches_per_hour = $max_batches_per_hour gives"
     end
-    # A ratio of the rate pair can underflow to zero, or exceed the floating-
-    # point range, and an infinite on-board rate gives an infinite time.
+    # A ratio of the rate pair can underflow to zero or exceed the floating-
+    # point range, an infinite on-board rate gives an infinite time, and a
+    # max_batches_per_hour below 3600 / floatmax an infinite one.
     isfinite(nominal_batch_transfer_sec) && nominal_batch_transfer_sec > 0.0 ||
         config_error(
-            "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s: a transfer needs a positive, finite time.",
+            "[CONFIG] $source a batch transfer time of $nominal_batch_transfer_sec s: a transfer needs a positive, finite time.",
         )
     isfinite(max_batches_per_hour) || config_error(
-        "[CONFIG] The telemetry rates give a batch transfer time of $nominal_batch_transfer_sec s, a rate of $max_batches_per_hour batches per hour: the rate must be finite.",
+        "[CONFIG] $source a batch transfer time of $nominal_batch_transfer_sec s, a rate of $max_batches_per_hour batches per hour: the rate must be finite.",
     )
     bandwidth_profile =
         checked_string(get(tel, "bandwidth_profile", "sine"), "telemetry.bandwidth_profile")

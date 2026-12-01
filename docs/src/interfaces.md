@@ -547,7 +547,8 @@ Each cursor reads the bytes appended since its last call and leaves a line
 still being written for the next one. Once a terminal sentinel stands (read
 before the feed), the pipeline writes no further line: since 3.4.0 a last
 line without newline is read when it is a complete row of the feed (a row
-cut within the decimals of its last instant has that form), and otherwise
+cut within the decimals of its last instant, or the digits of its last
+count, has that form), a lone line when it is the feed's header, and otherwise
 left out with a warning, once per size of the file for a cursor, and kept
 ahead of the cursor, so that it is read once it is completed, as when
 post-processing is run again by hand on an ended run and appends to

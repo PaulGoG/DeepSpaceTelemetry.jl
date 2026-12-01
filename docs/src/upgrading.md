@@ -24,15 +24,17 @@ run's `descriptor.toml` where a run is involved.
 The configuration schema and the arguments of the scripts are unchanged;
 the file contract gains the `stop` event of `component_events.csv`. A
 configuration of 3.3 runs as it is, except a rate pair whose transfer time
-is zero or infinite, or whose rate is infinite, which is refused:
+is zero or infinite, or whose rate is infinite, and a `max_batches_per_hour`
+below 3600 / `floatmax(Float64)`, whose transfer time is infinite, which are
+refused:
 
 | 3.3 | 3.4 |
 |---|---|
-| the arrival instants under a shaped profile come from the midpoint rule with 60 s steps: up to 82 s late in the last two minutes of an 8 h `sine` pass; a transfer whose exact completion fell within the error of the rule before the end of a pass or the onset of a full blackout carried to the next pass or past the blackout | the instants of the accurate capacity integral, on the millisecond grid; within the last seconds of a `sine` pass, below 10⁻⁶ of the peak capacity, to a few milliseconds |
+| the arrival instants under a shaped profile come from the midpoint rule with 60 s steps: up to 82 s late in the last two minutes of an 8 h `sine` pass; a transfer whose exact completion fell within the error of the rule before the end of a pass or the onset of a full blackout carried to the next pass or past the blackout | the instants of the accurate capacity integral, on the millisecond grid; within a few milliseconds in the last 3 s of an 8 h `sine` pass and about 0.1 s in its last 0.3 s, where the capacity left in the pass is below the tolerance of the quadrature |
 | `component_events.csv` exists only after a component failure; a run stopped by `HALT` or by the `abort` policy leaves no mark of its end | the event `stop`: one row per component that was not down, at the final instant of the clock, on a run that stops before its horizon; the file then exists also without a failure; a run that reaches its horizon has none, and a killed process leaves none |
 | a `HALT` that appears during the emitter's turn at an instant lets it leave at that instant after generating the segment due there | the emitter tests its stop condition once per clock instant, before the segment due there; a `HALT` that appears during its turn takes effect at its next wakeup, one segment later |
 | on a halted run and on a run with an emitter failure inside a recorder overflow, `discarded` and `fraction_within_resolved` count to the nominal mission end, the outage inside an overflow is counted, and `Due` and the Kaplan–Meier censoring refer to the nominal end | the end of the run, `Metrology.run_end`, in place of the nominal end for `Due` and the censoring; the discarded batches are counted in whole batches per piece up to `Metrology.generation_end`, the outages of the emitter left out; a run without `component_events.csv` gives the products of 3.3; a run of 3.3 post-processed again holds no `stop` rows, so a halted one is evaluated as before, while an emitter failure inside an overflow, or both components down, are evaluated as on a run of 3.4; the gap table and `holes.csv` keep the nominal mission end |
-| the last line of a feed without newline on an ended run: left out | read when it is a complete row of the feed (a row cut within the decimals of its last instant has that form); left out with a warning when it is not, once per size of the file for a cursor, and read once the producer completes it |
+| the last line of a feed without newline on an ended run: left out | read when it is a complete row of the feed (a row cut within the decimals of its last instant, or the digits of its last count, has that form), and a lone line when it is the feed's header; left out with a warning when it is not, once per size of the file for a cursor, and read once the producer completes it |
 | a rate beyond the integer range (10³⁰ batches/h): an `InexactError` in `validate_config`, or in the mission banner after the run directory existed; a rate pair whose ratio underflows to a transfer time of zero aborts the run in the receiver | the rate validates and runs; a pair that gives a transfer time of zero or infinity, or an infinite rate, is refused with a `[CONFIG]` error |
 | `ChannelEffects.transfer_completion(...; step_sec)`, `ChannelEffects.linear_fill_time` | removed; they belong to the implementation, outside the versioned surface; `ChannelEffects.capacity_integral` gives the integral |
 
@@ -43,8 +45,9 @@ provenance entries apart. In `backlog_recovery_sine` and
 1017 rows move, by 9 and 17 ms in the median, at most 0.52 and 0.33 s, and
 the tables, masks and figures derived from them change. The headless
 package depends on QuadGK now: an existing clone runs `Pkg.resolve()` in
-every environment that takes a package by path (the root, `scripts`,
-`docs`, `bench`, `test`, `deploy`, `headless/test`).
+every environment that takes a package by path or holds the headless
+package (the root, `headless`, `scripts`, `docs`, `bench`, `test`, `deploy`,
+`headless/test`).
 
 ## From 3.3.1 to 3.3.2
 
