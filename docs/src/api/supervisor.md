@@ -22,6 +22,7 @@ DeepSpaceTelemetry.Supervisor.render_products!
 DeepSpaceTelemetry.Supervisor.post_process!
 DeepSpaceTelemetry.Supervisor.post_processing_plan
 DeepSpaceTelemetry.Supervisor.STRANDED_IDLE_SEC
+DeepSpaceTelemetry.Supervisor.HEARTBEAT_FILES
 DeepSpaceTelemetry.Supervisor.mission_ended
 DeepSpaceTelemetry.Supervisor.complete_run
 DeepSpaceTelemetry.Supervisor.contact_summary

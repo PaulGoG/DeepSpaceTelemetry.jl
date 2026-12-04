@@ -493,9 +493,10 @@ with an exception meets `policy.on_component_failure` through
 [`apply_failure_policy!`](@ref), a restart calling
 `on_restart(name, attempt)` first, up to `policy.max_restarts` times. A
 task that never parks holds the clock. The driver touches the files of
-`heartbeats` while it releases wakeups and removes them when it returns. A
-paced driver stops sleeping once `stop_flag` is raised or `halt_path`
-exists. Lifecycle transitions are appended to `component_events.csv`; when
+`heartbeats` while it releases wakeups and removes them when it ends, by
+return or by exception. A paced driver stops sleeping once `stop_flag` is
+raised or `halt_path` exists. Lifecycle transitions are appended to
+`component_events.csv`; when
 the clock stops before its horizon (the `HALT` sentinel, the stop flag of
 the abort policy), one `stop` row per component that was not down is appended
 at the clock's final instant. Failures, policy decisions, and restarts are
@@ -926,6 +927,16 @@ takes a stranded run for abandoned.
 const STRANDED_IDLE_SEC = 60.0
 
 """
+    HEARTBEAT_FILES
+
+Names of the liveness files of the mission driver in a run directory, the
+emitter's first. [`TelemetryCore.run_ticks!`](@ref) removes them when it
+ends, by return or by exception, so one that is left in a directory without
+a process belongs to a driver that was killed inside the mission phase.
+"""
+const HEARTBEAT_FILES = ("emitter_alive", "receiver_alive")
+
+"""
     mission_ended(run_dir::String, anchor) -> Bool
 
 Whether the record of a run reaches the end of its mission, `anchor` being
@@ -936,6 +947,9 @@ horizon, or, for an anchor without one (wall runs before 2.8.0), its
 `WallTime` against `deadline_wall`. `false` without an anchor or a profile,
 and for an anchor with neither a horizon nor a wall deadline. A profile
 that stops earlier belongs to a process that died during the mission.
+[`complete_run`](@ref) asks only for a directory without a heartbeat file:
+within the tolerance the profile cannot tell a mission that ended from a
+process killed shortly before the horizon.
 """
 function mission_ended(run_dir::String, anchor)
     anchor === nothing && return false
@@ -983,14 +997,25 @@ The run ID is resolved under `data_root`. The post-processing is run again
 from the data on disk ([`post_process!`](@ref), with the settings of the
 run's own snapshot) and the sentinels are settled: `RUN_COMPLETE` when the
 mission phase had ended, `RUN_ABORTED` when the process died before the end
-of its mission and the record is truncated. The mission phase counts as
-ended when `RUN_POSTPROCESSING` is present or, failing that, when
+of its mission and the record is truncated.
+
+A heartbeat file left in the directory ([`HEARTBEAT_FILES`](@ref)) decides
+first. The driver removes both files when it ends, so one that remains
+belongs to a process killed inside the mission phase: the run is settled as
+`RUN_ABORTED` whatever its profile holds, and a `RUN_POSTPROCESSING` beside
+the heartbeat, which only an earlier settlement can have left, is removed.
+Without a heartbeat file the mission phase counts as ended when
+`RUN_POSTPROCESSING` is present or, failing that, when
 [`mission_ended`](@ref) holds for `clock_anchor.toml`: the metrics profile
 reaches the horizon (or, for a wall anchor written before 2.8.0, the wall
-deadline) within its tolerance. An ended mission phase is marked with
-`RUN_POSTPROCESSING` during the post-processing, as [`run_mission`](@ref)
-does; an interrupted one is post-processed without it, so that the
-metrology ends it at the last instant of its record (`Metrology.run_end`).
+deadline) within its tolerance. The profile rule serves a process killed
+between the end of the mission phase and its marker, and the tick runs made
+before 2.8.0, which wrote no heartbeats. An ended mission phase is marked
+with `RUN_POSTPROCESSING` during the post-processing, as
+[`run_mission`](@ref) does; an interrupted one is post-processed without it,
+so that the metrology ends it at the last instant of its record
+(`Metrology.run_end`). The heartbeat files leave the directory with
+`RUN_ACTIVE`.
 
 Refuses, with an `ArgumentError`, a directory that is not stranded, a paced
 run whose nominal wall deadline (`deadline_wall`) has not passed, and,
@@ -1047,8 +1072,17 @@ function complete_run(
             ),
         )
     end
-    ended = isfile(sentinel("RUN_POSTPROCESSING")) || mission_ended(run_dir, anchor)
-    ended && touch(sentinel("RUN_POSTPROCESSING"))
+    # A heartbeat file left behind: the driver never returned, so the mission
+    # phase did not end, whatever the profile or an earlier marker says.
+    driver_killed = any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
+    ended =
+        !driver_killed &&
+        (isfile(sentinel("RUN_POSTPROCESSING")) || mission_ended(run_dir, anchor))
+    if ended
+        touch(sentinel("RUN_POSTPROCESSING"))
+    else
+        rm(sentinel("RUN_POSTPROCESSING"); force = true)
+    end
     cfg = TelemetryCore.load_run_config(run_dir)
     plan = post_processing_plan(cfg)
     with_supervisor_log(run_dir, plan.retention.log_rotate_bytes; append = true) do
@@ -1061,11 +1095,14 @@ function complete_run(
             touch(sentinel(ended ? "RUN_COMPLETE" : "RUN_ABORTED"))
             rm(sentinel("RUN_ACTIVE"), force = true)
             rm(sentinel("RUN_POSTPROCESSING"), force = true)
+            foreach(name -> rm(sentinel(name); force = true), HEARTBEAT_FILES)
         end
         if ended
             @info "[RUN] Settled as RUN_COMPLETE."
         else
-            @warn "[RUN] The mission phase did not reach its deadline: settled as RUN_ABORTED."
+            @warn "[RUN] The mission phase did not end: settled as RUN_ABORTED." evidence =
+                driver_killed ? "a heartbeat file left by the driver" :
+                "the record stops before the horizon"
         end
     end
     return run_dir
@@ -1270,8 +1307,8 @@ function execute_mission!(
         stop_flag,
         plan.supervision;
         heartbeats = Dict(
-            :emitter => joinpath(run_dir, "emitter_alive"),
-            :receiver => joinpath(run_dir, "receiver_alive"),
+            :emitter => joinpath(run_dir, HEARTBEAT_FILES[1]),
+            :receiver => joinpath(run_dir, HEARTBEAT_FILES[2]),
         ),
     )
     rm(joinpath(run_dir, "HALT"), force = true) # consumed if an operator halted the run

@@ -307,7 +307,8 @@ wakeup, exit within 0.5 s. An unpaced clock never sleeps.
 `heartbeats` maps component names to liveness files. The driver touches
 every file at the start, then at most once per
 [`HEARTBEAT_INTERVAL_MS`](@ref), after a release or between sleep chunks,
-and removes them when it returns normally.
+and removes them when it ends, by return or by exception: a file that
+outlives the driver belongs to a process that was killed.
 """
 function run_ticks!(
     clock::TickClock,
@@ -329,35 +330,39 @@ function run_ticks!(
         return nothing
     end
     failed = Set{Symbol}()
-    while !isempty(clock.wakeups)
-        _, i = findmin(w -> (w.at, w.priority, w.sequence), clock.wakeups)
-        wake = clock.wakeups[i]
-        deleteat!(clock.wakeups, i)
-        clock.now_sim = min(max(clock.now_sim, wake.at), clock.horizon)
-        if pace !== nothing
-            # Due instant of the released (horizon-clamped) logical instant.
-            elapsed_ms = (clock.now_sim - clock.start_sim_time).value
-            due = clock.wall_epoch + Millisecond(round(Int, elapsed_ms / pace))
-            while !should_stop()
-                remaining = (due - now()).value / 1000
-                remaining > 0 || break
-                sleep(min(remaining, 0.5))
-                beat!()
+    try
+        while !isempty(clock.wakeups)
+            _, i = findmin(w -> (w.at, w.priority, w.sequence), clock.wakeups)
+            wake = clock.wakeups[i]
+            deleteat!(clock.wakeups, i)
+            clock.now_sim = min(max(clock.now_sim, wake.at), clock.horizon)
+            if pace !== nothing
+                # Due instant of the released (horizon-clamped) logical instant.
+                elapsed_ms = (clock.now_sim - clock.start_sim_time).value
+                due = clock.wall_epoch + Millisecond(round(Int, elapsed_ms / pace))
+                while !should_stop()
+                    remaining = (due - now()).value / 1000
+                    remaining > 0 || break
+                    sleep(min(remaining, 0.5))
+                    beat!()
+                end
+            end
+            put!(wake.release, nothing)
+            take!(clock.parked)
+            beat!()
+            for (name, task) in collect(tasks)
+                (istaskfailed(task) && !(name in failed)) || continue
+                push!(failed, name)
+                replacement = on_task_failed(name, task)
+                if replacement isa Task
+                    tasks[name] = replacement
+                    delete!(failed, name)
+                end
             end
         end
-        put!(wake.release, nothing)
-        take!(clock.parked)
-        beat!()
-        for (name, task) in collect(tasks)
-            (istaskfailed(task) && !(name in failed)) || continue
-            push!(failed, name)
-            replacement = on_task_failed(name, task)
-            if replacement isa Task
-                tasks[name] = replacement
-                delete!(failed, name)
-            end
-        end
+    finally
+        # The files leave with the driver, however it ends.
+        foreach(path -> rm(path; force = true), values(heartbeats))
     end
-    foreach(path -> rm(path; force = true), values(heartbeats))
     return nothing
 end
