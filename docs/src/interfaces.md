@@ -102,7 +102,7 @@ only when post-processing or an export is run on the directory again.
 | `RUN_ACTIVE` / `RUN_POSTPROCESSING` / `RUN_COMPLETE` / `RUN_ABORTED` | pipeline | Read. Lifecycle sentinels (see below). |
 | `clock_anchor.toml` | pipeline (at mission start) | Read. Persisted mission-clock anchor: `mode`, `wall_epoch`, `start_sim_time`, the mission end `horizon_sim`, and, for a wall-mode run, `speed_up` and the nominal wall deadline `deadline_wall` (anchors of wall runs before 2.8.0 carry no `horizon_sim`). |
 | `component_events.csv` | supervisor (single writer) | Tail/read. Component lifecycle record, columns `SimTime, Component, Event`, with `Component` either `emitter` or `receiver` and `Event` `down`, `restart` or, since 3.4.0, `stop` (runs before 2.8.0 may also hold `stalled` and `recovered`). When the mission clock stops before its horizon (a `HALT`, or the stop the `abort` policy raises), every component that was not down gets a `stop` row at the clock's final instant: the `stop` rows give the end of a stopped run. A run that reaches its horizon has none, and a process killed from outside leaves none. |
-| `emitter_alive` / `receiver_alive` | the driver (heartbeats, both modes) | Read mtime. Liveness of the mission driver, not of either component: the driver touches both files together, at most once per second, from the start of the mission phase, and deletes them when it ends. Both are absent before the mission phase (setup, pre-population) and after it; a stale mtime while `RUN_ACTIVE` stands without `RUN_POSTPROCESSING` means the driver is stalled. A component outage is read from `component_events.csv`. |
+| `emitter_alive` / `receiver_alive` | the driver (heartbeats, both modes) | Read mtime. Liveness of the mission driver, not of either component: the driver touches both files together, at most once per second, from the start of the mission phase, and deletes them when it ends (since 3.5.1 also when an exception ends it). Both are absent before the mission phase (setup, pre-population) and after it; a stale mtime while `RUN_ACTIVE` stands without `RUN_POSTPROCESSING` means the driver is stalled or its process was killed, and `complete_run` settles a directory left that way as `RUN_ABORTED` ([Availability Window & Lifecycle Sentinels](@ref)). A component outage is read from `component_events.csv`. |
 | `markers.csv` | pipeline (at mission start) | Read. Event markers of the run, columns `SimTime, Label, PayloadRow` (`PayloadRow`: the payload row of the instant): the instants at which the alert-latency metric is evaluated (`alert_latency_markers.csv`). Absent when the scenario declares no markers. |
 | `label_spans.csv` | pipeline (at mission start; post-processing regenerates it only when absent) | Read. Every labeled interval of the scenario on the payload grid, columns `Class, Type, Label, RowFirst, RowLast, ContentStart, ContentEnd`, rows as in `masks/gaps.csv`. `Class` is `label` (a `[[labels]]` span a payload exporter declares in payload rows), `blackout` or `recovery` (the phases of a link disruption, `Type` the event type), `generation_gap` (a scheduled generation gap as configured, `Type` the event type; the realized gap of the gap table opens at the first segment of the batch in progress, up to one batch span earlier, and closes on the segment grid), `contact` (`Type = pass`), `low_latency` (`Type = triggered` for a marker's period, `scheduled` otherwise), or `initial_downtime`. |
 | `descriptor.toml` | post-processing (last) | Read/copy. The run's identity for a downstream collection: `schema` (`"deepspacetelemetry-run/2"` since 3.0, `/1` before), `run_id`, the producer's `package_version` and source identity (the fields of Source identity), `config_sha256`, the clock `mode`, `mission_days`, `start_sim_time`, `payload_origin`, `rng_seed`, the payload geometry (`sample_rate`, `segment_duration_sec`, `batch_size`, `points_per_batch`), `payload_columns`, the external record's `external_data_sha256` and `external_data_rows`, `written_at`, and under `[products]` the `bytes` and `sha256` of every table present; `RunAdapter.run_descriptor` returns it. Written as `descriptor.toml.partial` and renamed into place (since 3.2.0), so a reader finds the whole file or none. |
@@ -190,7 +190,7 @@ The `[provenance]` section of `config_snapshot.toml`:
 | `config_sha256` | SHA-256 of the configuration as sorted TOML without `[provenance]`; its first eight hex digits open a generated run identifier, `RUN_cfg=<hash>_pid=<pid>_t=<yyyymmdd_HHMMSS>`; a run ID passed to `run_full_sim.jl`, or a sweep's `<prefix>_seed<seed>`, carries no hash |
 | `payload_origin` | content instant of payload row 1, `start_sim_time` less `initial_downtime_days`, as an ISO-8601 string ([Batch Identity → Sample Interval](@ref)) |
 | `external_data_path`, `external_data_rows`, `external_data_sha256`, `declared_sample_rate`, `external_data_columns` | identity of the input record; external data only |
-| `schedule_csv_path`, `schedule_csv_sha256` | resolved path and SHA-256 of the pass schedule read from `contacts.schedule_csv` (since 3.5.0); the snapshot then holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order) with `contacts.schedule_csv` emptied, so that post-processing and readers use the passes of the run; `config_sha256` identifies the pass list |
+| `schedule_csv_path`, `schedule_csv_bytes`, `schedule_csv_sha256` | resolved path, size in bytes and SHA-256 of the pass schedule read from `contacts.schedule_csv` (since 3.5.0); the snapshot then holds the passes as `[[contacts.passes]]` (`start`, `duration_hours`, in file order) with `contacts.schedule_csv` emptied, so that post-processing and readers use the passes of the run; `config_sha256` identifies the pass list |
 | `[provenance.platform]` | `package_version`; the source identity `identity_source`, `git_commit`, `git_tree_sha1`, `git_dirty`, `repo_url`, `repo_rev` ([Source identity](@ref)); `reader_tree_sha1` (since 3.3.0); `hostname`, `os`, `cpu_model`, `logical_cores`, `total_memory_gb`, `julia_version`, `versioninfo`, `julia_threads`, `blas_threads` |
 
 ### Provenance conventions
@@ -276,8 +276,12 @@ do while the recorder is full, on a run that stopped early and on one that
 did not. Since 3.5.0 a run whose process was interrupted, one with
 `RUN_ABORTED` or one still active without `RUN_POSTPROCESSING`, ends at the
 last instant of its record, `Metrology.record_end`, a lower bound of the
-clock. A pipeline that fails after a complete mission phase is taken to end
-there as well, at most one quiet interval before the horizon.
+clock once the clock has passed the first segment boundary after the epoch;
+on a run killed before that, a batch that the pre-population completed on
+the segment straddling the epoch places the record end less than one
+segment ahead of the clock. A pipeline that fails after a complete mission
+phase is taken to end at the last instant of its record as well, at most
+one quiet interval before the horizon.
 `RUN_ABORTED` replaces `RUN_ACTIVE` instead when an
 exception ends the pipeline (`run_mission`) or when `complete_run` settles a
 process that died before the horizon. A consumer may treat either terminal sentinel
@@ -293,19 +297,29 @@ come first; `descriptor.toml` comes last.
 The terminal sentinels are written by the supervisor process as it leaves.
 A process killed from outside (by the kernel's out-of-memory handler, by a
 scheduler at its time limit) leaves `RUN_ACTIVE` behind with no process to
-remove it. Such a directory is a stranded run: its heartbeats are
-stale and nothing writes to it. It is settled with
+remove it. Such a directory is a stranded run: nothing writes to it, and the
+heartbeats of a driver killed inside the mission phase stay behind, stale.
+It is settled with
 ```bash
 julia scripts/postprocessing/complete_run.jl <RUN_ID>
 ```
 which runs the post-processing again from the data on disk, with the
 settings of the run's own snapshot, and replaces `RUN_ACTIVE` by
 `RUN_COMPLETE` when the mission phase had ended, or by `RUN_ABORTED` when
-the process died before the horizon and the record is truncated. The
-mission phase counts as ended when `RUN_POSTPROCESSING` is present or,
-failing that, when the `SimTime` of the last metrics row lies within 1 % of
-the mission span (at least 1 s) of the anchor's `horizon_sim` (for an
-anchor without one, its `WallTime` against the wall deadline).
+the process died before the horizon and the record is truncated. Since
+3.5.1 a heartbeat file left in the directory decides first: the driver
+deletes both when it ends, so one that remains belongs to a process killed
+inside the mission phase, and the run is settled as `RUN_ABORTED` whatever
+its profile holds. Without a heartbeat file the mission phase counts as
+ended when `RUN_POSTPROCESSING` is present or, failing that, when the
+`SimTime` of the last metrics row lies within 1 % of the mission span (at
+least 1 s) of the anchor's `horizon_sim` (for an anchor without one, its
+`WallTime` against the wall deadline): the rule for a process killed
+between the end of the mission phase and its marker, and for the tick runs
+made before 2.8.0, which wrote no heartbeats. The heartbeat files leave the
+directory with `RUN_ACTIVE`. Up to 3.5.0 the profile rule judged every
+stranded run, and one killed within the last 1 % of its mission was settled
+as `RUN_COMPLETE` with its heartbeat files left beside the sentinel.
 The script refuses a wall run whose nominal deadline has not passed and,
 without `--force`, a run whose top-level files or `plots/` were written to
 within the last minute.
@@ -432,9 +446,10 @@ points_per_batch = round(sample_rate × segment_duration_sec) × batch_size
 grid positions as well: `seg_<id>.csv` opens at
 `t₀ + (id − 1) · segment_duration_sec`, so identifiers never repeat within a
 run and a gap skips the identifiers of the segments it suppresses. The
-mapping is row-exact when `sample_rate × segment_duration_sec` is an
-integer. Otherwise validation warns, and the rows of consecutive segments
-still remain consecutive and disjoint, with
+mapping is row-exact, `sample_rate × segment_duration_sec` being an
+integer: since 3.5.0 validation refuses a configuration whose product is
+not one (to 10⁻⁹). A run made before 3.5.0 with such a product holds
+rounded segments, whose rows remain consecutive and disjoint, with
 `payload_row = (id − 1) · round(sample_rate × segment_duration_sec) + 1`.
 
 Batch indices stay contiguous across generation gaps while the rows do

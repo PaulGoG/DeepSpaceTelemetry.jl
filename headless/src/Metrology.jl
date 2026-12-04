@@ -642,10 +642,13 @@ the configuration snapshot), and the mission epoch
 (`TelemetryCore.mission_epoch`) when the record holds no instant. The
 pre-population, which runs before the clock starts, logs content instants:
 a run killed during it ends before the epoch, at the instant its content
-reached, and its last row can lie up to one segment past the epoch. For an
+reached, and its last row lies less than one segment past the epoch when it
+completes a batch on the segment that straddles the epoch. For an
 interrupted run the result is a lower bound of the instant the mission
 clock reached, which may have advanced past the last logged row before the
-process stopped.
+process stopped, with one exception: on a run killed before its clock
+passed that row, within the first segment of the mission phase, the result
+exceeds the clock by less than one segment.
 """
 function record_end(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)

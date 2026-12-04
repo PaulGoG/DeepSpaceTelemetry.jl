@@ -29,6 +29,8 @@ Errors:
     `initial_downtime_days`, a non-integer `rng_seed`, a non-boolean
     `retention.enabled` or non-positive `[retention]` value, and a
     `retention.high_watermark_gb` above the storage budget
+  - a `sample_rate × segment_duration_sec` that is not an integer to 10⁻⁹:
+    the payload rows would leave the grid of the row tables
   - `data_source = "external"` with a missing file or with an
     `external_data_columns` entry absent from its header
   - the retired keys of `REMOVED_CONFIG_KEYS`, rejected with the
@@ -41,7 +43,6 @@ Warnings:
   - the rate pair with a shaped `bandwidth_profile` (the profile mean scales
     a rate the pass sustains; the warning states the capacity of one nominal
     pass against the daily production)
-  - a non-integer `sample_rate × segment_duration_sec` (rounded)
   - `initial_downtime_days`, or the longest interval without ground
     contact, beyond the on-board recorder capacity
   - with packet loss enabled, Gilbert–Elliott `p_bad_to_good = 0` (the

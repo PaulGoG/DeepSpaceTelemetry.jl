@@ -6,6 +6,44 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `Supervisor.complete_run` settles a stranded run from the heartbeat files
+  of its driver. One that is left in the directory belongs to a process
+  killed inside the mission phase: the run is settled as `RUN_ABORTED` and
+  ends at the last instant of its record (`Metrology.record_end`), whatever
+  its profile holds. The rule of the metrics profile, a last row within 1 %
+  of the mission span of the horizon, remains for a directory without a
+  heartbeat file: a process killed between the end of the mission phase and
+  its marker, and the tick runs made before 2.8.0, which wrote no
+  heartbeats. Up to 3.5.0 that rule judged every stranded run: one killed
+  within the last 1 % of its mission, up to 7.2 h on a 30-day mission, was
+  settled as `RUN_COMPLETE`, its metrology ended at the nominal mission end,
+  and the heartbeat files stayed in the directory. `complete_run` removes
+  them with `RUN_ACTIVE`, and the driver removes them also when an exception
+  ends it (`TelemetryCore.run_ticks!`), so that no settled directory holds
+  one.
+- The session figure of a run that ends inside a contact window draws the
+  capacity curves, the event layers and the legend to the end of the run and
+  the received counts to the end of the receiver's record; the axis keeps
+  the span of the window. 3.5.0 drew the capacity and the received counts
+  to the end of the window, although its notes stated that the session
+  figures draw to the end of the run.
+- The legend of the mission summary and of the session figures lists a
+  component outage, a generation gap, a recorder overflow and a low-latency
+  period whenever the band is drawn. A window narrower than the minimum
+  band width at the edge of the axis was drawn without its entry, among
+  them the failure at which the `abort` policy stops the clock, an outage of
+  zero length at the end of the run.
+- Documentation: `Metrology.record_end` exceeds the mission clock by less
+  than one segment on a run killed within the first segment of its mission
+  phase when the pre-population completed a batch on the segment that
+  straddles the epoch; from then on it is the lower bound that 3.5.0 stated
+  for every interrupted run. The provenance table of the manual lists
+  `schedule_csv_bytes`; the manual and the docstrings of `validate_config`
+  and `VirtualInstrument.payload_row` state that a non-integer
+  `sample_rate × segment_duration_sec` is refused, where they still said it
+  was warned about.
+
 ## [3.5.0] - 2026-12-01
 
 On the tick-clock runs of the twelve shipped scenarios the tables, the

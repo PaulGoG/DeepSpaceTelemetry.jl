@@ -283,8 +283,8 @@ Payload row of the first sample of segment `segment_id`,
 `(segment_id − 1) · n + 1` with `n` = [`TelemetryCore.samples_per_segment`](@ref). When
 `sample_rate × segment_duration_sec` is an integer this is
 `(epoch − origin) · sample_rate + 1`, the row whose instant is the segment's
-content epoch; otherwise (a configuration warned about at validation)
-consecutive segments still read consecutive, disjoint rows.
+content epoch; otherwise (a configuration that validation refuses since
+3.5.0) consecutive segments still read consecutive, disjoint rows.
 """
 function payload_row(vi::InstrumentState, segment_id::Integer)
     n_samples = TelemetryCore.samples_per_segment(vi.sample_rate, vi.segment_duration_sec)
