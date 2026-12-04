@@ -318,7 +318,6 @@ function run_ticks!(
     should_stop = () -> false,
 )
     pace = clock.pace
-    foreach(touch, values(heartbeats))
     last_touch = now()
     # Liveness files refreshed at most once per interval, during a pacing
     # sleep as well as after a release.
@@ -331,6 +330,7 @@ function run_ticks!(
     end
     failed = Set{Symbol}()
     try
+        foreach(touch, values(heartbeats))
         while !isempty(clock.wakeups)
             _, i = findmin(w -> (w.at, w.priority, w.sequence), clock.wakeups)
             wake = clock.wakeups[i]

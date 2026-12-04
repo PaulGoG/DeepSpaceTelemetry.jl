@@ -185,6 +185,31 @@ end
         )
         @test seen[] && !isfile(heartbeats[:emitter])
     end
+    # A heartbeat file that cannot be created ends the driver before its
+    # first release; the file it did create leaves with it, whichever of the
+    # two it touched first.
+    mktempdir() do tmp
+        for (present, absent) in ((:emitter, :receiver), (:receiver, :emitter))
+            clock = TelemetryCore.TickClock(epoch, epoch + Hour(1))
+            heartbeats = Dict(
+                present => joinpath(tmp, "$(present)_alive"),
+                absent => joinpath(tmp, "absent", "$(absent)_alive"),
+            )
+            tasks = Dict{Symbol,Task}(
+                :emitter => TelemetryCore.tick_spawn(
+                    clock,
+                    TelemetryCore.EMITTER_PRIORITY,
+                    () -> nothing,
+                ),
+            )
+            @test_throws Base.IOError TelemetryCore.run_ticks!(
+                clock,
+                tasks;
+                heartbeats = heartbeats,
+            )
+            @test !isfile(heartbeats[present])
+        end
+    end
 end
 
 @testset "Deterministic tick missions" begin
