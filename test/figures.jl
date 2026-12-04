@@ -401,13 +401,13 @@ end
     # counters held to the end of the receiver's record.
     t0 = DateTime(2035, 1, 1, 6)
     m(k) = t0 + Minute(k)
-    function fixture(dir, rows; extra = "")
+    function fixture(dir, rows; extra = "", wall_seconds = 30.0)
         open(joinpath(dir, "config_snapshot.toml"), "w") do io
             write(io, """
                       [simulation]
                       speed_up = 60.0
                       start_sim_time = "2035-01-01T06:00:00"
-                      mission_wall_seconds = 30.0
+                      mission_wall_seconds = $wall_seconds
                       [physics]
                       data_source = "synthetic"
                       sample_rate = 4.0
@@ -758,6 +758,105 @@ end
             )
         @test ctx.x_end ≈ 10 / 60
         @test size(ctx.df, 1) == 2
+    end
+
+    # A record that ends inside the axis: nothing is drawn beyond `clip`, and
+    # the minimum width stays 0.6 % of the axis [0, 10], so the band of a
+    # span of zero length at 4.04 is [4.01, 4.07] whatever the clip.
+    @test MissionFigures.spans_visible([(4.0, 4.0)], 0.0, 10.0; clip = 4.0)
+    @test !MissionFigures.spans_visible([(4.04, 4.04)], 0.0, 10.0; clip = 4.0)
+    @test MissionFigures.spans_visible([(4.04, 4.04)], 0.0, 10.0; clip = 4.02)
+    @test !MissionFigures.spans_visible([(6.0, 7.0)], 0.0, 10.0; clip = 4.0)
+    @test MissionFigures.spans_visible([(3.0, 7.0)], 0.0, 10.0; clip = 4.0)
+
+    # The figures as built: the labels of the legend, and the largest
+    # abscissa of the plots of one kind over all axes.
+    Makie = PlotTheme.Makie
+    legend_labels(fig) = String[
+        string(entry.label[]) for block in fig.content if block isa Makie.Legend for
+        (_, entries) in block.entrygroups[] for entry in entries
+    ]
+    drawn_to(fig, kind = Makie.Plot) = maximum(
+        maximum(Makie.data_limits(plot))[1] for
+        block in fig.content if block isa Makie.Axis for
+        plot in block.scene.plots if plot isa kind
+    )
+    band_start(fig) = minimum(
+        minimum(Makie.data_limits(plot))[1] for
+        block in fig.content if block isa Makie.Axis for
+        plot in block.scene.plots if plot isa Makie.VSpan
+    )
+
+    # Halted at 06:20 with a marker declared for 06:22: every plot of the
+    # session figure ends at the stop on an axis that runs to 06:25, and the
+    # marker, which lies after the end of the run, is neither drawn nor
+    # listed. On a window the run covers in full the series reach its end.
+    mktempdir() do dir
+        halted(dir)
+        write(
+            joinpath(dir, "markers.csv"),
+            "SimTime,Label,PayloadRow\n2035-01-01T06:22:00,probe,1\n",
+        )
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.session_figure(ctx, window(5, 25))
+            @test drawn_to(fig) ≈ 20 / 60
+            labels = legend_labels(fig)
+            @test "Recorder full" in labels && !("Event marker" in labels)
+            full = MissionFigures.session_figure(ctx, window(-5, 15))
+            @test drawn_to(full) ≈ 15 / 60
+        end
+    end
+
+    # Receiver down at 06:12 while the run goes on: the staircases end there,
+    # the capacity line at the end of the window, and the outage is listed.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 12, "receiver", "down")
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.session_figure(ctx, window(5, 25))
+            @test drawn_to(fig, Makie.Stairs) ≈ 12 / 60
+            @test drawn_to(fig, Makie.Band) ≈ 12 / 60
+            @test drawn_to(fig, Makie.Lines) ≈ 25 / 60
+            @test "Component outage" in legend_labels(fig)
+        end
+    end
+
+    # The abort policy inside the window: the outage of zero length at the
+    # stop is listed, and its band has half the minimum width of the axis,
+    # 0.3 % of 20 min, before the stop, not that of the 15 min drawn.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 20, "emitter", "down")
+        component_event(dir, 20, "receiver", "stop")
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.session_figure(ctx, window(5, 25))
+            @test "Component outage" in legend_labels(fig)
+            @test drawn_to(fig) ≈ 20 / 60
+            @test band_start(fig) ≈ 20 / 60 - 0.003 * 20 / 60 atol = 1e-6
+        end
+    end
+
+    # The abort policy on a run longer than the one-hour floor of the summary
+    # axis: emitter down and clock stopped at 07:30, the right end of the
+    # axis. The legend of the summary lists the outage.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (60, 7)]; wall_seconds = 180.0)
+        component_event(dir, 90, "emitter", "down")
+        component_event(dir, 90, "receiver", "stop")
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 1.5
+        flags = MissionFigures.event_legend_flags(ctx, 0.0, 1.5; low_latency = true)
+        @test flags.outage
+        @test !any((flags.blackout, flags.ramp, flags.scheduled_gap, flags.recorder))
+        @test !flags.low_latency && !flags.marker
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.summary_figure(ctx)
+            @test "Component outage" in legend_labels(fig)
+            @test drawn_to(fig) ≈ 1.5
+        end
     end
 
     # The summary renders from the extended frame.

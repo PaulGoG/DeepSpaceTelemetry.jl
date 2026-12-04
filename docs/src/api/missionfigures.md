@@ -5,6 +5,7 @@ DeepSpaceTelemetry.MissionFigures
 DeepSpaceTelemetry.MissionFigures.generate_mission_plots
 DeepSpaceTelemetry.MissionFigures.PlotContext
 DeepSpaceTelemetry.MissionFigures.plot_context
+DeepSpaceTelemetry.MissionFigures.summary_figure
 DeepSpaceTelemetry.MissionFigures.plot_mission_summary
 DeepSpaceTelemetry.MissionFigures.RASTER_PX_PER_UNIT
 DeepSpaceTelemetry.MissionFigures.RASTER_STATES
@@ -15,6 +16,7 @@ DeepSpaceTelemetry.MissionFigures.session_figure_stems
 DeepSpaceTelemetry.MissionFigures.evenly_spaced
 DeepSpaceTelemetry.MissionFigures.session_figure_selection
 DeepSpaceTelemetry.MissionFigures.session_extent
+DeepSpaceTelemetry.MissionFigures.session_figure
 DeepSpaceTelemetry.MissionFigures.plot_session
 DeepSpaceTelemetry.MissionFigures.hours_since
 DeepSpaceTelemetry.MissionFigures.component_outage_spans
@@ -35,6 +37,7 @@ DeepSpaceTelemetry.MissionFigures.shade_generation_gaps!
 DeepSpaceTelemetry.MissionFigures.shade_low_latency!
 DeepSpaceTelemetry.MissionFigures.mark_events!
 DeepSpaceTelemetry.MissionFigures.decorate_axis!
+DeepSpaceTelemetry.MissionFigures.event_legend_flags
 DeepSpaceTelemetry.MissionFigures.figure_legend_entries
 DeepSpaceTelemetry.MissionFigures.add_figure_legend!
 DeepSpaceTelemetry.MissionFigures.upright_rules
