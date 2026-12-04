@@ -29,11 +29,14 @@ Notable changes to DeepSpaceTelemetry. The format follows
   which is earlier on a run that goes on without its receiver
   (`on_component_failure = "continue"`). The axis keeps the span of the
   window, and the minimum width of a shaded band stays that of the axis.
-  The mission summary of a run shorter than the one-hour floor of its axis
-  ends its capacity curves and event layers at the end of the run as well.
   3.5.0 drew the capacity and the received counts to the end of the window
   in every case, although its notes stated that the session figures draw to
   the end of the run.
+- The mission summary of a run shorter than the one-hour floor of its axis
+  ends its link-capacity curves, its event layers and their legend entries
+  at the end of the run. 3.5.0 drew the capacity, the configured events and
+  the markers up to the floor. The guide of the recorder capacity, a level
+  and not a series, spans the axis as before.
 - The legend of the mission summary and of the session figures lists a
   component outage, a generation gap, a recorder overflow and a low-latency
   period whenever the band is drawn. A window narrower than the minimum

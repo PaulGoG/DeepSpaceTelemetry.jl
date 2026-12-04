@@ -1076,8 +1076,9 @@ loss channel was active, the Lost strip. Above
 [`SUMMARY_DAILY_MEAN_DAYS`](@ref) days the capacity is drawn as its mean over
 each mission day ([`daily_mean_capacity`](@ref)). Count axes that reach 10⁴
 carry power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The
-axis has a floor of one hour; on a shorter run the capacity curves and the
-event layers end at the end of the run. Must run inside the telemetry theme.
+axis has a floor of one hour; on a shorter run the link-capacity curves and
+the event layers end at the end of the run, while the guide of the recorder
+capacity, a level, spans the axis. Must run inside the telemetry theme.
 [`plot_mission_summary`](@ref) saves it.
 """
 function summary_figure(
