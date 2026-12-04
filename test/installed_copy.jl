@@ -53,7 +53,6 @@
     open(io -> TOML.print(io, seed), joinpath(env, "Manifest.toml"), "w")
 
     scenario = joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
-    data_root = joinpath(work, "data")
     script = joinpath(work, "consumer.jl")
     write(
         script,
@@ -63,7 +62,6 @@
         using DeepSpaceTelemetry: TelemetryCore, Supervisor
         using Logging: NullLogger, with_logger
         println(TelemetryCore.DATA_ROOT[])
-        TelemetryCore.DATA_ROOT[] = $(repr(data_root))
         cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config($(repr(scenario))))
         cfg["simulation"]["mission_days"] = 0.05
         for key in ("session_figures", "state_raster", "alert_latency")
@@ -95,8 +93,10 @@
     end
     default_root, loaded, run_dir = split(chomp(output), '\n')[(end-2):end]
     # The default data root of an installed copy lies outside its package
-    # directory, which Pkg.gc removes with the version.
+    # directory, which Pkg.gc removes with the version, and the run, made
+    # without a data root of its own, is written under it.
     @test default_root == joinpath(depot, "deepspacetelemetry", "data")
+    @test run_dir == joinpath(default_root, "runs", "INSTALLED_COPY")
     # Loaded from the depot, not from this checkout.
     @test startswith(loaded, joinpath(depot, "packages", "DeepSpaceTelemetry"))
     @test !isdir(joinpath(dirname(dirname(loaded)), ".git"))

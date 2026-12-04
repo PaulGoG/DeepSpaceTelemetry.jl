@@ -1167,6 +1167,26 @@ end
     @test err isa ArgumentError && occursin("is not an integer", err.msg)
     cfg["physics"]["sample_rate"] = 0.4
     @test !any(contains("not an integer"), config_warnings(cfg))
+
+    # The bound is 10⁻⁹ on the product. On 1 s segments the product is the
+    # sample rate itself: 4 Hz + 5·10⁻¹⁰ lies within the bound, 4 Hz + 2·10⁻⁹
+    # beyond it. 4.35 Hz × 100 s = 434.99999999999994 is an integer to
+    # rounding and is accepted.
+    function grid_error(rate, segment)
+        c = valid_test_cfg()
+        c["physics"]["sample_rate"] = rate
+        c["physics"]["segment_duration_sec"] = segment
+        return try
+            with_logger(() -> TelemetryCore.validate_config(c), NullLogger())
+            nothing
+        catch e
+            e
+        end
+    end
+    @test grid_error(4.0 + 5e-10, 1.0) === nothing
+    beyond = grid_error(4.0 + 2e-9, 1.0)
+    @test beyond isa ArgumentError && occursin("is not an integer", beyond.msg)
+    @test 4.35 * 100.0 != 435.0 && grid_error(4.35, 100.0) === nothing
 end
 
 @testset "Data root inside a package depot" begin

@@ -782,3 +782,121 @@ end
         end
     end
 end
+
+@testset "A stranded run with heartbeat files is settled as aborted" begin
+    # deterministic_1d on the tick clock, then the state a process killed five
+    # minutes before the horizon leaves: the logs end there, the settlement
+    # rows of the hole feed and the derived products are absent.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_killed_driver_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        horizon = TelemetryCore.mission_end(TelemetryCore.load_run_config(run_dir))
+        cut = horizon - Minute(5)
+        for (name, column) in (
+            ("mission_profile.csv", "SimTime"),
+            ("events_tx.csv", "SimTime"),
+            ("events_rx.csv", "SimTime"),
+            ("holes.csv", "DeclaredAt"),
+        )
+            path = joinpath(run_dir, name)
+            lines = readlines(path)
+            col = findfirst(==(column), split(lines[1], ','))
+            kept = [l for l in lines[2:end] if DateTime(split(l, ',')[col]) <= cut]
+            write(path, join([lines[1]; kept], '\n') * '\n')
+        end
+        for name in ("delivery_delay.csv", "alert_latency.csv", "descriptor.toml")
+            rm(joinpath(run_dir, name); force = true)
+        end
+        rm(joinpath(run_dir, "masks"); recursive = true, force = true)
+        function strand!(; heartbeats::Bool, marker::Bool = false)
+            for name in (
+                "RUN_COMPLETE",
+                "RUN_ABORTED",
+                "RUN_POSTPROCESSING",
+                Supervisor.HEARTBEAT_FILES...,
+            )
+                rm(joinpath(run_dir, name); force = true)
+            end
+            touch(joinpath(run_dir, "RUN_ACTIVE"))
+            marker && touch(joinpath(run_dir, "RUN_POSTPROCESSING"))
+            heartbeats &&
+                foreach(name -> touch(joinpath(run_dir, name)), Supervisor.HEARTBEAT_FILES)
+            return nothing
+        end
+        complete() = with_logger(NullLogger()) do
+            Supervisor.complete_run(
+                run_id;
+                force = true,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+        end
+        # The sentinels and heartbeat files of the directory.
+        state() = filter(
+            name -> startswith(name, "RUN_") || endswith(name, "_alive"),
+            readdir(run_dir),
+        )
+
+        # The profile alone takes the mission for ended: its last row lies
+        # within 1 % of the span (14.4 min) of the horizon.
+        strand!(heartbeats = true)
+        anchor = TelemetryCore.load_clock_anchor(run_dir)
+        @test Supervisor.mission_ended(run_dir, anchor)
+        record_end = Metrology.record_end(run_dir)
+        @test record_end <= cut
+
+        # Heartbeat files left: the driver was killed. Aborted, ended at the
+        # record end, the heartbeat files removed, the products computed.
+        complete()
+        @test state() == ["RUN_ABORTED"]
+        @test Metrology.run_end(run_dir) == record_end
+        # The products are those of a run that ended at 05:50. The content of
+        # the 36 batches of the pre-population ends every 10 min from 00:10
+        # to 06:00, and a batch is due when its content end plus 24 h falls
+        # within the run: 35 of them at 05:50, all 36 at the horizon.
+        due() = count(TelemetryCore.read_table(joinpath(run_dir, "delivery_delay.csv")).Due)
+        @test record_end == horizon - Minute(10)
+        @test due() == 35
+
+        # A marker beside the heartbeat files, as a settlement by 3.5.0 that
+        # was itself killed leaves it, does not change the verdict.
+        strand!(heartbeats = true, marker = true)
+        complete()
+        @test state() == ["RUN_ABORTED"]
+        @test Metrology.run_end(run_dir) == record_end
+        @test due() == 35
+
+        # The same record without heartbeat files, as a tick run made before
+        # 2.8.0 leaves it: the profile rule decides, and the run is complete.
+        strand!(heartbeats = false)
+        complete()
+        @test state() == ["RUN_COMPLETE"]
+        @test Metrology.run_end(run_dir) == horizon
+        @test due() == 36
+
+        # A directory that 3.5.0 settled as complete with the heartbeat files
+        # left is not stranded; with RUN_ACTIVE in place of RUN_COMPLETE it
+        # is settled again, as aborted.
+        foreach(name -> touch(joinpath(run_dir, name)), Supervisor.HEARTBEAT_FILES)
+        @test_throws ArgumentError complete()
+        rm(joinpath(run_dir, "RUN_COMPLETE"))
+        touch(joinpath(run_dir, "RUN_ACTIVE"))
+        complete()
+        @test state() == ["RUN_ABORTED"]
+        @test Metrology.run_end(run_dir) == record_end
+        @test due() == 35
+    end
+end

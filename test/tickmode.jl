@@ -162,16 +162,29 @@ end
         end,
     )
     @test failures == [:emitter] && !istaskfailed(tasks[:emitter])
-    # Without a callback a failing task ends the driver with its exception.
-    clock = TelemetryCore.TickClock(epoch, epoch + Hour(1))
-    tasks = Dict{Symbol,Task}(
-        :emitter => TelemetryCore.tick_spawn(
+    # Without a callback a failing task ends the driver with its exception;
+    # the heartbeat files, present while the driver runs, leave with it.
+    mktempdir() do tmp
+        clock = TelemetryCore.TickClock(epoch, epoch + Hour(1))
+        heartbeats = Dict(:emitter => joinpath(tmp, "emitter_alive"))
+        seen = Ref(false)
+        tasks = Dict{Symbol,Task}(
+            :emitter => TelemetryCore.tick_spawn(
+                clock,
+                TelemetryCore.EMITTER_PRIORITY,
+                () -> begin
+                    seen[] = isfile(heartbeats[:emitter])
+                    error("component fault")
+                end,
+            ),
+        )
+        @test_throws TaskFailedException TelemetryCore.run_ticks!(
             clock,
-            TelemetryCore.EMITTER_PRIORITY,
-            () -> error("component fault"),
-        ),
-    )
-    @test_throws TaskFailedException TelemetryCore.run_ticks!(clock, tasks)
+            tasks;
+            heartbeats = heartbeats,
+        )
+        @test seen[] && !isfile(heartbeats[:emitter])
+    end
 end
 
 @testset "Deterministic tick missions" begin

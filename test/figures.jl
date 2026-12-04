@@ -669,6 +669,97 @@ end
         @test Metrology.receiver_end(dir) == Metrology.run_end(dir) == m(30)
     end
 
+    # Session figures: the axis spans the contact window, the capacity and
+    # the event layers end at the end of the run, the received counts at the
+    # end of the receiver's record.
+    window(a, b) = TelemetryCore.ContactWindow(m(a), m(b))
+    mktempdir() do dir
+        # Halted at 06:20 inside a window from 06:05 to 06:25.
+        ctx, _ = context(halted(dir))
+        extent = MissionFigures.session_extent(ctx, window(5, 25))
+        @test extent.lo ≈ 5 / 60 && extent.hi ≈ 25 / 60
+        @test extent.stop ≈ 20 / 60 && extent.hold ≈ 20 / 60
+        # A window the run covers in full: the three upper bounds coincide.
+        full = MissionFigures.session_extent(ctx, window(5, 15))
+        @test full.hi ≈ 15 / 60 && full.stop == full.hi && full.hold == full.hi
+        # No figure for a window that starts at the end of the run or ends
+        # at the epoch.
+        @test MissionFigures.session_extent(ctx, window(20, 25)) === nothing
+        @test MissionFigures.session_extent(ctx, window(-10, 0)) === nothing
+        @test MissionFigures.plot_session(ctx, window(20, 25), "after") === nothing
+        path = with_logger(NullLogger()) do
+            PlotTheme.figure_scope() do
+                MissionFigures.plot_session(
+                    ctx,
+                    window(5, 25),
+                    "halted";
+                    plots_dir = dir,
+                    formats = ("png",),
+                )
+            end
+        end
+        @test path == joinpath(dir, "session_halted_detail.png") && isfile(path)
+    end
+
+    # Receiver down at 06:12 without restart while the run goes on to 06:30:
+    # the counts stop with the receiver's record, the rest with the window.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 12, "receiver", "down")
+        ctx, _ = context(dir)
+        extent = MissionFigures.session_extent(ctx, window(5, 25))
+        @test extent.stop ≈ 25 / 60 && extent.hold ≈ 12 / 60
+    end
+
+    # The abort policy stops the clock at the failure: an outage of zero
+    # length at the end of the run. Its band is drawn at the minimum width,
+    # so the legend lists it; a strict overlap test would not.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 20, "emitter", "down")
+        component_event(dir, 20, "receiver", "stop")
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 20 / 60
+        @test all(only(ctx.outage_spans) .≈ (20 / 60, 20 / 60))
+        @test !MissionFigures.spans_overlap(ctx.outage_spans, 0.0, ctx.x_end, 1, 2)
+        @test MissionFigures.spans_visible(ctx.outage_spans, 0.0, ctx.x_end)
+    end
+
+    # Bands as drawn on the range [0, 10]: a span narrower than 0.6 % of the
+    # range takes that width, 0.06, about its center, and is listed when the
+    # clamped band is not empty.
+    @test MissionFigures.widened_span((2.0, 6.0), 0.0, 10.0) == (2.0, 6.0)
+    band = MissionFigures.widened_span((5.0, 5.0), 0.0, 10.0)
+    @test band[1] ≈ 4.97 && band[2] ≈ 5.03
+    @test MissionFigures.spans_visible([(10.0, 10.0)], 0.0, 10.0)
+    @test MissionFigures.spans_visible([(0.0, 0.0)], 0.0, 10.0)
+    @test MissionFigures.spans_visible([(10.02, 10.02)], 0.0, 10.0)
+    @test !MissionFigures.spans_visible([(10.04, 10.04)], 0.0, 10.0)
+    @test !MissionFigures.spans_visible([(10.0, 12.0)], 0.0, 10.0)
+    @test MissionFigures.spans_visible([(10.0, 12.0), (3.0, 4.0)], 0.0, 10.0)
+    @test !MissionFigures.spans_visible(NTuple{2,Float64}[], 0.0, 10.0)
+
+    # The end of the run cannot be determined, here from a snapshot without
+    # its mission span: the figures end at the last metrics row, with a
+    # warning, and the frame gains no hold row.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        snapshot = joinpath(dir, "config_snapshot.toml")
+        text = read(snapshot, String)
+        @test occursin("mission_wall_seconds = 30.0\n", text)
+        write(snapshot, replace(text, "mission_wall_seconds = 30.0\n" => ""))
+        df = TelemetryCore.read_table(joinpath(dir, "mission_profile.csv"))
+        cfg = TelemetryCore.load_run_config(dir)
+        ctx =
+            @test_logs (:warn, r"end of the run could not be determined") match_mode = :any MissionFigures.plot_context(
+                dir,
+                df,
+                cfg,
+            )
+        @test ctx.x_end ≈ 10 / 60
+        @test size(ctx.df, 1) == 2
+    end
+
     # The summary renders from the extended frame.
     mktempdir() do dir
         halted(dir)
