@@ -879,6 +879,14 @@ end
         @test Metrology.run_end(run_dir) == record_end
         @test due() == 35
 
+        # One heartbeat file is evidence enough: a process killed while the
+        # driver touched or removed the pair leaves a single file.
+        strand!(heartbeats = false)
+        touch(joinpath(run_dir, "receiver_alive"))
+        complete()
+        @test state() == ["RUN_ABORTED"]
+        @test due() == 35
+
         # The same record without heartbeat files, as a tick run made before
         # 2.8.0 leaves it: the profile rule decides, and the run is complete.
         strand!(heartbeats = false)
