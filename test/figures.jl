@@ -812,10 +812,15 @@ end
         @test all(only(ctx.disruption_spans) .≈ (22 / 60, 28 / 60, 28 / 60))
         @test all(only(ctx.scheduled_gap_spans) .≈ (15 / 60, 24 / 60))
         PlotTheme.figure_scope() do
-            for fig in (
-                MissionFigures.session_figure(ctx, window(5, 25)),
-                MissionFigures.summary_figure(ctx),
+            # The axes keep their spans: the window, and the one-hour floor.
+            for (fig, axis_end) in (
+                (MissionFigures.session_figure(ctx, window(5, 25)), 25 / 60),
+                (MissionFigures.summary_figure(ctx), 1.0),
             )
+                @test all(
+                    block.limits[][1][2] ≈ axis_end for
+                    block in fig.content if block isa Makie.Axis
+                )
                 @test drawn_to(fig) ≈ 20 / 60
                 labels = legend_labels(fig)
                 @test "Recorder full" in labels && "Generation gap" in labels
@@ -823,6 +828,24 @@ end
             end
             full = MissionFigures.session_figure(ctx, window(-5, 15))
             @test drawn_to(full) ≈ 15 / 60
+        end
+    end
+
+    # A low-latency period from 06:15 to 06:24 on the run halted at 06:20:
+    # the summary, the figure that shades these periods, draws the band up to
+    # the stop and lists it.
+    mktempdir() do dir
+        halted(dir; extra = """
+                            [[contacts.low_latency_periods]]
+                            start = "2035-01-01T06:15:00"
+                            duration_hours = 0.15
+                            """)
+        ctx, _ = context(dir)
+        @test all(only(ctx.low_latency_spans) .≈ (15 / 60, 24 / 60))
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.summary_figure(ctx)
+            @test drawn_to(fig) ≈ 20 / 60
+            @test "Low-latency period" in legend_labels(fig)
         end
     end
 
