@@ -15,19 +15,23 @@ Notable changes to DeepSpaceTelemetry. The format follows
   of the mission span of the horizon, remains for a directory without a
   heartbeat file: a process killed between the end of the mission phase and
   its marker, and the tick runs made before 2.8.0, which wrote no
-  heartbeats. Up to 3.5.0 that rule judged every stranded run: one killed
+  heartbeats. Up to 3.5.0 the heartbeat files were not read: a run killed
   within the last 1 % of its mission, up to 7.2 h on a 30-day mission, was
   settled as `RUN_COMPLETE`, its metrology ended at the nominal mission end,
   and the heartbeat files stayed in the directory. `complete_run` removes
   them with `RUN_ACTIVE`, and the driver removes them also when an exception
   ends it (`TelemetryCore.run_ticks!`), so that no settled directory holds
   one.
-- The session figure of a run that ends inside a contact window draws the
-  capacity curves, the event layers and the legend to the end of the run and
-  the received counts to the end of the receiver's record; the axis keeps
-  the span of the window. 3.5.0 drew the capacity and the received counts
-  to the end of the window, although its notes stated that the session
-  figures draw to the end of the run.
+- The session figures end where the record ends. On a run that ends inside
+  a contact window, by a stop, an interruption or a horizon that falls
+  inside a pass, the capacity curves, the event layers and the legend end at
+  the end of the run. The received counts end with the receiver's record,
+  which is earlier on a run that goes on without its receiver
+  (`on_component_failure = "continue"`). The axis keeps the span of the
+  window, and the minimum width of a shaded band stays that of the axis.
+  3.5.0 drew the capacity and the received counts to the end of the window
+  in every case, although its notes stated that the session figures draw to
+  the end of the run.
 - The legend of the mission summary and of the session figures lists a
   component outage, a generation gap, a recorder overflow and a low-latency
   period whenever the band is drawn. A window narrower than the minimum

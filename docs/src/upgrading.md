@@ -22,19 +22,22 @@ run's `descriptor.toml` where a run is involved.
 ## From 3.5.0 to 3.5.1
 
 The run-directory contract, the configuration schema and the arguments of
-the scripts are unchanged. The corrections concern runs that did not reach
-their horizon:
+the scripts are unchanged, and so is every product of the tick-clock runs
+of the twelve shipped scenarios. Three corrections:
 
 | 3.5.0 | 3.5.1 |
 |---|---|
 | `complete_run` settles a stranded run whose last metrics row lies within 1 % of the mission span of the horizon as `RUN_COMPLETE`, also when the heartbeat files show that its driver was killed, up to 7.2 h before the horizon of a 30-day mission; the metrology ends such a run at the nominal mission end, and the heartbeat files stay in the directory | a heartbeat file left in the directory decides first: the run is settled as `RUN_ABORTED` and ends at the last instant of its record, `Metrology.record_end`; the profile rule remains for a directory without a heartbeat file; `complete_run` removes the heartbeat files, and the driver removes them also when an exception ends it |
-| the session figure of a run that ends inside a contact window draws the capacity and the received counts to the end of the window | the capacity curves, the event layers and the legend end at the end of the run, the received counts at the end of the receiver's record; the axis keeps the span of the window |
+| the session figure of a run that ends inside a contact window, or that loses its receiver there for good, draws the capacity and the received counts to the end of the window | the capacity curves, the event layers and the legend end at the end of the run, the received counts at the end of the receiver's record; the axis keeps the span of the window |
 | a shaded window narrower than the minimum band width at the edge of the axis, such as the failure at which the `abort` policy stops the clock, is drawn without a legend entry | the legend lists every window whose band is drawn |
 
-A directory that 3.5.0 settled as `RUN_COMPLETE` although its driver had
-been killed still holds a heartbeat file beside the sentinel, and the pair
-identifies it. Its owner settles it again by replacing `RUN_COMPLETE` with
-an empty `RUN_ACTIVE` and running `complete_run.jl`.
+A directory that an earlier release settled as `RUN_COMPLETE` although its
+driver had been killed still holds a heartbeat file beside the sentinel,
+and the pair identifies it; beside `RUN_ABORTED` a heartbeat file left by
+an earlier release is of no consequence. The owner of a misjudged directory
+settles it again by replacing `RUN_COMPLETE` with an empty `RUN_ACTIVE` and
+running `complete_run.jl <RUN_ID> --force`, the new sentinel being a write
+of the last minute.
 
 ## From 3.4 to 3.5
 
