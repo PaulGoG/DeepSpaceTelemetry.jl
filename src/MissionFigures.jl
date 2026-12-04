@@ -358,13 +358,15 @@ end
 """
     spans_overlap(spans, x_lo, x_hi, lo, hi) -> Bool
 
-`true` when any span's `[s[lo], s[hi]]` phase intersects the plotted window
-`[x_lo, x_hi]`. Legends must only advertise what their own figure draws, so
-blackout (`lo = 1, hi = 2`) and recovery-ramp (`lo = 2, hi = 3`) phases are
-gated independently.
+`true` when the phase `[s[lo], s[hi]]` of any span has a part of positive
+length inside the plotted window `[x_lo, x_hi]`, the condition under which
+[`shade_disruptions!`](@ref) draws it. Legends must only advertise what
+their own figure draws, so blackout (`lo = 1, hi = 2`) and recovery-ramp
+(`lo = 2, hi = 3`) phases are gated independently, and a ramp of zero
+length (`recovery_hours = 0`) is not listed.
 """
 spans_overlap(spans, x_lo::Float64, x_hi::Float64, lo::Int, hi::Int) =
-    any(s -> s[lo] < x_hi && s[hi] > x_lo, spans)
+    any(s -> max(s[lo], x_lo) < min(s[hi], x_hi), spans)
 
 """
     widened_span(span, x_lo, x_hi) -> NTuple{2,Float64}
@@ -1073,8 +1075,10 @@ axis, cumulative received batches (total and archive share), and, when the
 loss channel was active, the Lost strip. Above
 [`SUMMARY_DAILY_MEAN_DAYS`](@ref) days the capacity is drawn as its mean over
 each mission day ([`daily_mean_capacity`](@ref)). Count axes that reach 10⁴
-carry power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). Must
-run inside the telemetry theme. [`plot_mission_summary`](@ref) saves it.
+carry power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The
+axis has a floor of one hour; on a shorter run the capacity curves and the
+event layers end at the end of the run. Must run inside the telemetry theme.
+[`plot_mission_summary`](@ref) saves it.
 """
 function summary_figure(
     ctx::PlotContext;
@@ -1094,7 +1098,7 @@ function summary_figure(
             ctx.link_model,
             ctx.t_start,
             0.0,
-            max_x_h,
+            ctx.x_end,
             SUMMARY_CAPACITY_SAMPLES,
         )
 
@@ -1104,7 +1108,7 @@ function summary_figure(
     show_nominal = maximum(abs.(capacity.nominal .- capacity.effective)) > 0.1
     legend_flags = (
         degraded = show_nominal,
-        event_legend_flags(ctx, 0.0, max_x_h; low_latency = true)...,
+        event_legend_flags(ctx, 0.0, max_x_h; low_latency = true, clip = ctx.x_end)...,
         lost = ctx.show_lost_panel ? :strip : :none,
         daily_mean = daily_mean,
     )
@@ -1138,7 +1142,7 @@ function summary_figure(
     xlims!(ax1_twin, 0, max_x_h)
     ylims!(ax1_twin, 0, max(10.0, 1.3 * maximum(df.Onboard_Buffer)))
 
-    decorate_axis!(ax1, 0.0, max_x_h, ctx; style, low_latency = true)
+    decorate_axis!(ax1, 0.0, max_x_h, ctx; style, low_latency = true, clip = ctx.x_end)
     if !isnan(ctx.recorder_capacity)
         hlines!(
             ax1_twin,
@@ -1199,7 +1203,7 @@ function summary_figure(
     xlims!(ax2, 0, max_x_h)
     ylims!(ax2, 0, max(10.0, 1.2 * maximum(df.Ground_Total)))
 
-    decorate_axis!(ax2, 0.0, max_x_h, ctx; style, low_latency = true)
+    decorate_axis!(ax2, 0.0, max_x_h, ctx; style, low_latency = true, clip = ctx.x_end)
 
     filled_stairs!(
         ax2,
@@ -1240,7 +1244,7 @@ function summary_figure(
         # Headroom above the top tick: a label on the frame would meet the
         # `0` of the panel above.
         ylims!(ax3, -0.06 * y_top, 1.15 * y_top)
-        decorate_axis!(ax3, 0.0, max_x_h, ctx; style, low_latency = true)
+        decorate_axis!(ax3, 0.0, max_x_h, ctx; style, low_latency = true, clip = ctx.x_end)
         stairs!(ax3, df_x, lost_curve, color = PlotTheme.COLOR_LOST)
         inc = [i for i in 2:length(lost_curve) if lost_curve[i] > lost_curve[i-1]]
         # No stroke: under a drop policy the marks come by the dozen per

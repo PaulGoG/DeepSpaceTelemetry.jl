@@ -449,8 +449,8 @@ end
         end
         return ctx, df
     end
-    halted(dir) = begin
-        fixture(dir, [(0, 5), (10, 7)])
+    halted(dir; extra = "") = begin
+        fixture(dir, [(0, 5), (10, 7)]; extra = extra)
         TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
         for component in ("emitter", "receiver")
             component_event(dir, 20, component, "stop")
@@ -779,7 +779,7 @@ end
     drawn_to(fig, kind = Makie.Plot) = maximum(
         maximum(Makie.data_limits(plot))[1] for
         block in fig.content if block isa Makie.Axis for
-        plot in block.scene.plots if plot isa kind
+        plot in block.scene.plots if plot isa kind && !(plot isa Makie.HLines)
     )
     band_start(fig) = minimum(
         minimum(Makie.data_limits(plot))[1] for
@@ -787,24 +787,62 @@ end
         plot in block.scene.plots if plot isa Makie.VSpan
     )
 
-    # Halted at 06:20 with a marker declared for 06:22: every plot of the
-    # session figure ends at the stop on an axis that runs to 06:25, and the
-    # marker, which lies after the end of the run, is neither drawn nor
-    # listed. On a window the run covers in full the series reach its end.
+    # Halted at 06:20, with three things declared for after the stop: a
+    # marker at 06:22, a blackout from 06:22, and the end, at 06:24, of a
+    # scheduled generation gap that opened at 06:15. Every plot of the
+    # session figure ends at the stop on an axis that runs to 06:25: the gap
+    # is drawn and listed up to there, the marker and the blackout are
+    # neither. The summary of the same run, on its axis of one hour, ends at
+    # the stop as well. On a window the run covers in full the series reach
+    # its end.
+    blackout_after_stop = """
+        [[disruption.events]]
+        start_day = $(22 / 1440)
+        duration_hours = 0.1
+        """
     mktempdir() do dir
-        halted(dir)
+        halted(dir; extra = blackout_after_stop)
+        TelemetryCore.log_tx_event(dir, m(15), "SCHEDULED", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(24), "SCHEDULED", "gap_end")
         write(
             joinpath(dir, "markers.csv"),
             "SimTime,Label,PayloadRow\n2035-01-01T06:22:00,probe,1\n",
         )
         ctx, _ = context(dir)
+        @test all(only(ctx.disruption_spans) .≈ (22 / 60, 28 / 60, 28 / 60))
+        @test all(only(ctx.scheduled_gap_spans) .≈ (15 / 60, 24 / 60))
         PlotTheme.figure_scope() do
-            fig = MissionFigures.session_figure(ctx, window(5, 25))
-            @test drawn_to(fig) ≈ 20 / 60
-            labels = legend_labels(fig)
-            @test "Recorder full" in labels && !("Event marker" in labels)
+            for fig in (
+                MissionFigures.session_figure(ctx, window(5, 25)),
+                MissionFigures.summary_figure(ctx),
+            )
+                @test drawn_to(fig) ≈ 20 / 60
+                labels = legend_labels(fig)
+                @test "Recorder full" in labels && "Generation gap" in labels
+                @test !("Event marker" in labels) && !("Blackout" in labels)
+            end
             full = MissionFigures.session_figure(ctx, window(-5, 15))
             @test drawn_to(full) ≈ 15 / 60
+        end
+    end
+
+    # A blackout from 06:07:12 to 06:13:12 without a recovery ramp, the
+    # default: the blackout is listed, the ramp of zero length, which is not
+    # drawn, is not; with a ramp of six minutes both are.
+    for (recovery, ramp_listed) in (("", false), ("recovery_hours = 0.1", true))
+        mktempdir() do dir
+            fixture(dir, [(0, 5), (10, 7)]; extra = """
+                                            [[disruption.events]]
+                                            start_day = 0.005
+                                            duration_hours = 0.1
+                                            $recovery
+                                            """)
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope() do
+                labels = legend_labels(MissionFigures.summary_figure(ctx))
+                @test "Blackout" in labels
+                @test ("Recovery ramp" in labels) == ramp_listed
+            end
         end
     end
 
