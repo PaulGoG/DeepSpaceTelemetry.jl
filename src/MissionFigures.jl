@@ -367,15 +367,48 @@ spans_overlap(spans, x_lo::Float64, x_hi::Float64, lo::Int, hi::Int) =
     any(s -> s[lo] < x_hi && s[hi] > x_lo, spans)
 
 """
+    widened_span(span, x_lo, x_hi) -> NTuple{2,Float64}
+
+The band [`shade_spans!`](@ref) draws for the `(start, stop)` pair `span` on
+the plotted range `[x_lo, x_hi]`, before clamping: the span itself, or, when
+it is narrower than [`SPAN_MIN_VISIBLE_FRACTION`](@ref) of the range, that
+width about its center.
+"""
+function widened_span(span, x_lo::Float64, x_hi::Float64)
+    o0, o1 = span
+    min_width = SPAN_MIN_VISIBLE_FRACTION * (x_hi - x_lo)
+    o1 - o0 < min_width || return (o0, o1)
+    center = (o0 + o1) / 2
+    return (center - min_width / 2, center + min_width / 2)
+end
+
+"""
+    spans_visible(spans, x_lo, x_hi) -> Bool
+
+`true` when [`shade_spans!`](@ref) draws a band for any of `spans` on the
+plotted range `[x_lo, x_hi]`: the widened span ([`widened_span`](@ref))
+reaches into the range. It gates the legend entries of the windows that
+function shades, so that a legend lists exactly the bands of its figure. A
+span of zero length at the edge of the range, such as the failure at which
+the `abort` policy stops the clock, is drawn and therefore listed;
+[`spans_overlap`](@ref) would leave it out.
+"""
+spans_visible(spans, x_lo::Float64, x_hi::Float64) = any(spans) do span
+    o0, o1 = widened_span(span, x_lo, x_hi)
+    max(o0, x_lo) < min(o1, x_hi)
+end
+
+"""
     shade_spans!(ax, x_lo, x_hi, spans; color, edgecolor, linestyle, style)
 
 Shades `(start, stop)` spans onto `ax`, clamped to the plotted range: a wash
 of `color` with same-hue edge lines (`edgecolor`, `linestyle`) at the guide
 line width of `style`, pushed behind the data. A span narrower than
 [`SPAN_MIN_VISIBLE_FRACTION`](@ref) of the plotted range is widened about its
-center to that width so it remains a visible band. The defaults are the
-component-outage styling ([`PlotTheme.COLOR_OUTAGE`](@ref), dotted edges);
-the generation-gap, recorder-full, and low-latency washes pass their own.
+center to that width so it remains a visible band ([`widened_span`](@ref)).
+The defaults are the component-outage styling
+([`PlotTheme.COLOR_OUTAGE`](@ref), dotted edges); the generation-gap,
+recorder-full, and low-latency washes pass their own.
 """
 function shade_spans!(
     ax,
@@ -387,13 +420,8 @@ function shade_spans!(
     linestyle = :dot,
     style::PlotTheme.PlotStyle = PlotTheme.PlotStyle(),
 )
-    min_width = SPAN_MIN_VISIBLE_FRACTION * (x_hi - x_lo)
     for span in spans
-        o0, o1 = span
-        if o1 - o0 < min_width
-            center = (o0 + o1) / 2
-            o0, o1 = center - min_width / 2, center + min_width / 2
-        end
+        o0, o1 = widened_span(span, x_lo, x_hi)
         o0c, o1c = max(o0, x_lo), min(o1, x_hi)
         o0c < o1c || continue
         v = vspan!(ax, o0c, o1c, color = color)
@@ -415,13 +443,23 @@ function shade_spans!(
 end
 
 """
+    drawn_recorder_spans(ctx::PlotContext, x_lo, x_hi) -> Vector{NTuple{2,Float64}}
+
+The recorder overflows of `ctx` as drawn on the plotted range
+`[x_lo, x_hi]`: spans closer than [`SPAN_COALESCE_FRACTION`](@ref) of the
+range merged into one band ([`coalesce_spans`](@ref)).
+"""
+drawn_recorder_spans(ctx::PlotContext, x_lo::Float64, x_hi::Float64) =
+    coalesce_spans(ctx.recorder_spans, SPAN_COALESCE_FRACTION * (x_hi - x_lo))
+
+"""
     shade_generation_gaps!(ax, x_lo, x_hi, ctx::PlotContext; style)
 
 Scheduled generation gaps (onboard-family color, dash-dot edges) and
 recorder overflows (loss color, dash-dot edges) behind the data of `ax`,
 edge lines at the guide line width of `style`. Recorder overflows closer
 than [`SPAN_COALESCE_FRACTION`](@ref) of the plotted range are drawn as one
-band ([`coalesce_spans`](@ref)).
+band ([`drawn_recorder_spans`](@ref)).
 """
 function shade_generation_gaps!(
     ax,
@@ -444,7 +482,7 @@ function shade_generation_gaps!(
         ax,
         x_lo,
         x_hi,
-        coalesce_spans(ctx.recorder_spans, SPAN_COALESCE_FRACTION * (x_hi - x_lo));
+        drawn_recorder_spans(ctx, x_lo, x_hi);
         color = (PlotTheme.COLOR_LOST, 0.12),
         edgecolor = (PlotTheme.COLOR_LOST, 0.9),
         linestyle = :dashdot,
@@ -1024,10 +1062,10 @@ function plot_mission_summary(
         degraded = show_nominal,
         blackout = spans_overlap(ctx.disruption_spans, 0.0, max_x_h, 1, 2),
         ramp = spans_overlap(ctx.disruption_spans, 0.0, max_x_h, 2, 3),
-        outage = spans_overlap(ctx.outage_spans, 0.0, max_x_h, 1, 2),
-        scheduled_gap = spans_overlap(ctx.scheduled_gap_spans, 0.0, max_x_h, 1, 2),
-        recorder = spans_overlap(ctx.recorder_spans, 0.0, max_x_h, 1, 2),
-        low_latency = spans_overlap(ctx.low_latency_spans, 0.0, max_x_h, 1, 2),
+        outage = spans_visible(ctx.outage_spans, 0.0, max_x_h),
+        scheduled_gap = spans_visible(ctx.scheduled_gap_spans, 0.0, max_x_h),
+        recorder = spans_visible(drawn_recorder_spans(ctx, 0.0, max_x_h), 0.0, max_x_h),
+        low_latency = spans_visible(ctx.low_latency_spans, 0.0, max_x_h),
         marker = any(x -> 0.0 <= x <= max_x_h, ctx.marker_times),
         lost = ctx.show_lost_panel ? :strip : :none,
         daily_mean = daily_mean,
@@ -1226,6 +1264,26 @@ function plot_mission_summary(
 end
 
 """
+    session_extent(ctx::PlotContext, window::TelemetryCore.ContactWindow) -> Union{Nothing,NamedTuple}
+
+The abscissae of the session figure of `window` [h since `ctx.t_start`], as
+`(lo, hi, stop, hold)`. The axis spans the contact window `[lo, hi]`. The
+capacity curves, the event layers and the legend end at
+`stop = min(hi, ctx.x_end)`, the end of the run; the received counts are
+held to `hold = min(hi, ctx.df_x[end])`, the last instant of the frame,
+which is the end of the receiver's record when that precedes the end of the
+run ([`plot_context`](@ref)). On a window the run covers in full the three
+upper bounds coincide. `nothing` for a window that ends at or before the
+mission epoch or starts at or after the end of the run.
+"""
+function session_extent(ctx::PlotContext, window::TelemetryCore.ContactWindow)
+    lo = hours_since(window.start, ctx.t_start)
+    hi = hours_since(window.stop, ctx.t_start)
+    (hi <= 0.0 || lo >= ctx.x_end) && return nothing
+    return (; lo, hi, stop = min(hi, ctx.x_end), hold = min(hi, ctx.df_x[end]))
+end
+
+"""
     plot_session(ctx::PlotContext, window::TelemetryCore.ContactWindow, stem::String; style, plots_dir, formats, suffix) -> Union{Nothing,String}
 
 Renders the session figure of one contact `window` — a nominal pass or a
@@ -1233,9 +1291,12 @@ low-latency period: smooth nominal and effective capacity with the onboard
 buffer on a twin axis, and the batches received within the window (total
 and archive share) with ✕ pins and a count badge for any losses — to
 `<run_dir>/plots/session_<stem>_detail.png` with a vector PDF twin
-([`session_figure_stems`](@ref) names the stems). Returns `nothing` when
-the window lies outside the recorded span or holds fewer than two metrics
-rows. Must run inside the telemetry theme.
+([`session_figure_stems`](@ref) names the stems). The axis spans the window;
+on a run that ends inside it the capacity curves, the event layers and the
+legend end at the end of the run and the received counts at the end of the
+receiver's record ([`session_extent`](@ref)). Returns `nothing` when the
+window lies outside the run or holds fewer than two metrics rows. Must run
+inside the telemetry theme.
 """
 function plot_session(
     ctx::PlotContext,
@@ -1247,13 +1308,12 @@ function plot_session(
     suffix::String = "",
 )
     df = ctx.df
-    max_x_h = max(ctx.x_end, 1.0)
+    # A window outside the run produces nothing.
+    extent = session_extent(ctx, window)
+    extent === nothing && return nothing
     min_sess_dt = window.start
     max_sess_dt = window.stop
-    min_sess_h = hours_since(min_sess_dt, ctx.t_start)
-    max_sess_h = hours_since(max_sess_dt, ctx.t_start)
-    # Windows entirely outside the recorded mission span produce nothing.
-    (max_sess_h <= 0.0 || min_sess_h >= max_x_h) && return nothing
+    min_sess_h, max_sess_h = extent.lo, extent.hi
 
     in_window = (df.SimTime .>= min_sess_dt) .& (df.SimTime .<= max_sess_dt)
     session_df = df[in_window, :]
@@ -1264,7 +1324,7 @@ function plot_session(
         ctx.link_model,
         ctx.t_start,
         min_sess_h,
-        max_sess_h,
+        extent.stop,
         SESSION_CAPACITY_SAMPLES,
     )
     sess_degraded = maximum(abs.(capacity.nominal .- capacity.effective)) > 0.1
@@ -1275,7 +1335,7 @@ function plot_session(
     session_tick_labels = [Dates.format(t, "HH:MM") for t in session_tick_vals_dt]
 
     session_hours = [hours_since(t, ctx.t_start) for t in session_df.SimTime]
-    plot_x = Float64[min_sess_h; session_hours; max_sess_h]
+    plot_x = Float64[min_sess_h; session_hours; extent.hold]
     plot_gnd = Float64[
         0.0;
         session_df.Ground_Total .- session_df.Ground_Total[1];
@@ -1311,7 +1371,7 @@ function plot_session(
     xlims!(ax_s1_twin, min_sess_h, max_sess_h)
     ylims!(ax_s1_twin, 0, max(10.0, 1.3 * maximum(session_df.Onboard_Buffer)))
 
-    decorate_axis!(ax_s1, min_sess_h, max_sess_h, ctx; style, low_latency = false)
+    decorate_axis!(ax_s1, min_sess_h, extent.stop, ctx; style, low_latency = false)
     if sess_degraded
         lines!(
             ax_s1,
@@ -1343,7 +1403,7 @@ function plot_session(
     y_max_s2 = max(10.0, 1.2 * maximum(plot_gnd))
     ylims!(ax_s2, 0, y_max_s2)
 
-    decorate_axis!(ax_s2, min_sess_h, max_sess_h, ctx; style, low_latency = false)
+    decorate_axis!(ax_s2, min_sess_h, extent.stop, ctx; style, low_latency = false)
 
     filled_stairs!(ax_s2, plot_x, plot_gnd; color = PlotTheme.COLOR_LIVE, style)
     filled_stairs!(
@@ -1420,18 +1480,16 @@ function plot_session(
         fig;
         style = style,
         degraded = sess_degraded,
-        blackout = spans_overlap(ctx.disruption_spans, min_sess_h, max_sess_h, 1, 2),
-        ramp = spans_overlap(ctx.disruption_spans, min_sess_h, max_sess_h, 2, 3),
-        outage = spans_overlap(ctx.outage_spans, min_sess_h, max_sess_h, 1, 2),
-        scheduled_gap = spans_overlap(
-            ctx.scheduled_gap_spans,
+        blackout = spans_overlap(ctx.disruption_spans, min_sess_h, extent.stop, 1, 2),
+        ramp = spans_overlap(ctx.disruption_spans, min_sess_h, extent.stop, 2, 3),
+        outage = spans_visible(ctx.outage_spans, min_sess_h, extent.stop),
+        scheduled_gap = spans_visible(ctx.scheduled_gap_spans, min_sess_h, extent.stop),
+        recorder = spans_visible(
+            drawn_recorder_spans(ctx, min_sess_h, extent.stop),
             min_sess_h,
-            max_sess_h,
-            1,
-            2,
+            extent.stop,
         ),
-        recorder = spans_overlap(ctx.recorder_spans, min_sess_h, max_sess_h, 1, 2),
-        marker = any(x -> min_sess_h <= x <= max_sess_h, ctx.marker_times),
+        marker = any(x -> min_sess_h <= x <= extent.stop, ctx.marker_times),
         lost = n_lost_sess > 0 ? :marks : :none,
     )
     linkxaxes!(ax_s1, ax_s2)
