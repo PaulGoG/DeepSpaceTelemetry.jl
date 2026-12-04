@@ -6,6 +6,15 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-05
+
+On the tick-clock runs of the twelve shipped scenarios every product, the
+tables, the batches with their metadata, the PNG figures and the run
+records, is byte-identical to that of 3.5.0, wall-clock and provenance
+entries apart: the corrections concern stranded runs, figures whose axis
+runs on past the end of the record, and the legend entries of shaded
+windows.
+
 ### Fixed
 - `Supervisor.complete_run` settles a stranded run from the heartbeat files
   of its driver. One that is left in the directory belongs to a process
@@ -39,10 +48,10 @@ Notable changes to DeepSpaceTelemetry. The format follows
   and not a series, spans the axis as before.
 - The legend of the mission summary and of the session figures lists a
   component outage, a generation gap, a recorder overflow and a low-latency
-  period whenever the band is drawn. A window narrower than the minimum
-  band width at the edge of the axis was drawn without its entry, among
-  them the failure at which the `abort` policy stops the clock, an outage of
-  zero length at the end of the run. A recovery ramp of zero length
+  period whenever the band is drawn. Windows narrower than the minimum band
+  width at the edge of the axis were drawn without their entry, among them
+  the failure at which the `abort` policy stops the clock, an outage of zero
+  length at the end of the run. A recovery ramp of zero length
   (`recovery_hours = 0`), which is not drawn, is no longer listed.
 - Documentation: `Metrology.record_end` exceeds the mission clock by less
   than one segment on a run killed within the first segment of its mission
@@ -1632,7 +1641,8 @@ scenario library; `CITATION.cff` and `CONTRIBUTING.md`; static QA (Aqua,
 ExplicitImports, JET) in the test suite. The package, module, and
 repository were renamed to DeepSpaceTelemetry on 2026-08-02.
 
-[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.0...HEAD
+[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.1...HEAD
+[3.5.1]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.2...v3.4.0
 [3.3.2]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.1...v3.3.2
