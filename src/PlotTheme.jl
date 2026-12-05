@@ -222,31 +222,13 @@ Width of the single-line annotation `text` as a fraction of the axis it sits
 in, at half an em per character (the mean advance of the text face) against
 [`AXIS_WIDTH_SHARE`](@ref) of the figure width, capped at 0.45 — beyond that
 neither end of the axis is free. Independent of the scale of `style`.
-Used by [`annotation_side`](@ref) and [`annotation_anchor`](@ref).
+Used by [`annotation_anchor`](@ref).
 """
 annotation_fraction(style::PlotStyle, text) = min(
     0.45,
     0.5 * style.fontsize_annotation * length(string(text)) /
     (AXIS_WIDTH_SHARE * style.width),
 )
-
-"""
-    annotation_side(occupied, x_lo, x_hi, fraction) -> Symbol
-
-End of the axis for an in-axis annotation block of relative width
-`fraction` ([`annotation_fraction`](@ref)): `:left` when one of the
-`occupied` x positions (upright rules, shaded edges; those outside the axis are
-ignored) lies within `fraction` of the right edge and none within `fraction` of
-the left edge, else `:right`.
-"""
-function annotation_side(occupied, x_lo::Real, x_hi::Real, fraction::Real)
-    span = x_hi - x_lo
-    span > 0 || return :right
-    inside = (x for x in occupied if x_lo <= x <= x_hi)
-    in_right = any(x -> (x - x_lo) / span > 1 - fraction, inside)
-    in_left = any(x -> (x - x_lo) / span < fraction, inside)
-    return in_right && !in_left ? :left : :right
-end
 
 """
 Relative distance between an in-axis annotation block and the axis frame at

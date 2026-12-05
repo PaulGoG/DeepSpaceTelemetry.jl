@@ -89,8 +89,8 @@ const SPAN_MIN_VISIBLE_FRACTION = 0.006
 
 """
 Line style of the end-of-run rule ([`mark_run_end!`](@ref)): a long dash, which no
-event marker (solid) and no edge of a shaded window (dashed, dotted, dash-dotted)
-carries.
+event marker (solid) and no edge of a shaded window (dashed, dotted, dash-dotted,
+dash-dot-dotted) carries.
 """
 const RUN_END_LINESTYLE = Linestyle([0.0, 8.0, 11.0])
 
@@ -446,6 +446,8 @@ line width of `style`, pushed behind the data. A span narrower than
 center to that width so it remains a visible band ([`widened_span`](@ref)).
 Nothing is drawn beyond `clip`: a figure whose record ends inside its axis
 passes the end of the record, and the minimum width stays that of the axis.
+An edge at `clip` itself is left to the end-of-run rule that stands there
+([`mark_run_end!`](@ref)).
 The defaults are the component-outage styling
 ([`PlotTheme.COLOR_OUTAGE`](@ref), dotted edges); the generation-gap,
 recorder-full, and low-latency washes pass their own.
@@ -462,6 +464,9 @@ function shade_spans!(
     clip::Float64 = x_hi,
 )
     x_stop = min(x_hi, clip)
+    # Where the end-of-run rule stands (`decorate_axis!`), it is the closing
+    # edge of the windows that end with the record.
+    run_end_rule = x_lo < clip < x_hi
     for span in spans
         o0, o1 = widened_span(span, x_lo, x_hi)
         o0c, o1c = max(o0, x_lo), min(o1, x_stop)
@@ -469,6 +474,7 @@ function shade_spans!(
         v = vspan!(ax, o0c, o1c, color = color)
         translate!(v, 0, 0, -99)
         for x_edge in (o0, o1)
+            run_end_rule && x_edge == x_stop && continue
             if x_lo <= x_edge <= x_stop
                 l = vlines!(
                     ax,
@@ -886,11 +892,14 @@ shading_patch(fill, edge, linestyle::Symbol, style::PlotTheme.PlotStyle) = [
 """
     upright_rules(ctx::PlotContext) -> Vector{Float64}
 
-Every x position at which a figure of `ctx` draws an upright rule: the
-boundaries of the disruption, outage, generation-gap and low-latency
-windows, and the event markers. In-axis annotations are placed against this
-list ([`PlotTheme.annotation_side`](@ref),
-[`PlotTheme.annotation_anchor`](@ref)) to keep the rules clear of the text.
+The x positions of the upright rules that the windows and markers of `ctx`
+can leave in a figure: the boundaries of the disruption, outage,
+generation-gap, recorder-full and low-latency windows, and the event
+markers, over the whole run. A figure draws those inside its axis and up to
+the end of its record; the end-of-run rule is not in the list. In-axis
+annotations are placed against these positions
+([`PlotTheme.annotation_anchor`](@ref), which ignores those outside the
+axis) to keep the text clear of the rules.
 """
 function upright_rules(ctx::PlotContext)
     xs = Float64[]
@@ -1125,17 +1134,17 @@ const SESSION_PIN_HEIGHT = 0.88
 """
     summary_figure(ctx::PlotContext; style) -> Figure
 
-Builds the mission summary: capacity with the onboard buffer on a twin
-axis, cumulative received batches (total and archive share), and, when the
-loss channel was active, the Lost strip. Above
-[`SUMMARY_DAILY_MEAN_DAYS`](@ref) days the capacity is drawn as its mean over
-each mission day ([`daily_mean_capacity`](@ref)). Count axes that reach 10⁴
-carry power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The
-axis has a floor of one hour; on a shorter run the link-capacity curves and
-the event layers end at the end of the run, which a long-dashed rule marks
-([`mark_run_end!`](@ref)), while the guide of the recorder capacity, a level,
-spans the axis. Must run inside the telemetry theme.
-[`plot_mission_summary`](@ref) saves it.
+Builds the mission summary: capacity with the onboard buffer on a twin axis,
+cumulative received batches (total and archive share), and, when the loss
+channel was active, the Lost strip. Above [`SUMMARY_DAILY_MEAN_DAYS`](@ref)
+days the capacity is drawn as its mean over each mission day
+([`daily_mean_capacity`](@ref)). Count axes that reach 10⁴ carry
+power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The axis
+has a floor of one hour; on a shorter run the link-capacity curves and the
+event layers end at the end of the run, which a long-dashed rule marks
+([`mark_run_end!`](@ref)), while the guide of the recorder capacity, a level
+drawn when it lies inside the buffer axis, spans the time axis. Must run
+inside the telemetry theme. [`plot_mission_summary`](@ref) saves it.
 """
 function summary_figure(
     ctx::PlotContext;
@@ -1163,10 +1172,16 @@ function summary_figure(
     # when a disruption degraded the link somewhere in the run; the legend
     # needs to know before it is built.
     show_nominal = maximum(abs.(capacity.nominal .- capacity.effective)) > 0.1
+    # Top of the buffer axis. The guide of the recorder capacity is drawn,
+    # and listed, when it lies inside that axis: a run whose profile never
+    # shows the full recorder (the receiver lost before the overflow) has
+    # the level far above its buffer.
+    buffer_top = max(10.0, 1.3 * maximum(df.Onboard_Buffer))
+    capacity_guide = !isnan(ctx.recorder_capacity) && ctx.recorder_capacity <= buffer_top
     legend_flags = (
         degraded = show_nominal,
         event_legend_flags(ctx, 0.0, max_x_h; low_latency = true, clip = ctx.x_end)...,
-        recorder_capacity = !isnan(ctx.recorder_capacity),
+        recorder_capacity = capacity_guide,
         lost = ctx.show_lost_panel ? :strip : :none,
         daily_mean = daily_mean,
     )
@@ -1191,17 +1206,15 @@ function summary_figure(
         # One grid per panel: the buffer ticks do not align with the
         # capacity ticks, and two interleaved grids read as clutter.
         ygridvisible = false,
-        ytickformat = PlotTheme.count_tickformat(
-            max(10.0, 1.3 * maximum(df.Onboard_Buffer)),
-        ),
+        ytickformat = PlotTheme.count_tickformat(buffer_top),
     )
     hidespines!(ax1_twin)
     hidexdecorations!(ax1_twin)
     xlims!(ax1_twin, 0, max_x_h)
-    ylims!(ax1_twin, 0, max(10.0, 1.3 * maximum(df.Onboard_Buffer)))
+    ylims!(ax1_twin, 0, buffer_top)
 
     decorate_axis!(ax1, 0.0, max_x_h, ctx; style, low_latency = true, clip = ctx.x_end)
-    if !isnan(ctx.recorder_capacity)
+    if capacity_guide
         hlines!(
             ax1_twin,
             [ctx.recorder_capacity],
@@ -1325,7 +1338,8 @@ function summary_figure(
             lost_final == 0 ? "0 lost (0 %)" :
             "$lost_final lost ($(round(pct, sigdigits = 3)) %)"
         anchor, halign = PlotTheme.annotation_anchor(
-            ctx.x_end < max_x_h ? [upright_rules(ctx); ctx.x_end] : upright_rules(ctx),
+            0.0 < ctx.x_end < max_x_h ? [upright_rules(ctx); ctx.x_end] :
+            upright_rules(ctx),
             0.0,
             max_x_h,
             PlotTheme.annotation_fraction(style, lost_text),
@@ -1563,12 +1577,13 @@ function session_figure(
             markersize = style.markersize,
             strokewidth = 0,
         )
-        # The left corner belongs to the low-latency note when there is one,
-        # so the count only moves left when that corner is free.
+        # The label takes a free end of the axis or a gap between the upright
+        # rules, the end-of-run rule among them. In a low-latency window the
+        # left end holds the note, and the label keeps the right end.
         lost_text = "$n_lost_sess lost this session"
-        side =
-            window.low_latency ? :right :
-            PlotTheme.annotation_side(
+        anchor, halign =
+            window.low_latency ? (1 - PlotTheme.ANNOTATION_EDGE_INSET, :right) :
+            PlotTheme.annotation_anchor(
                 extent.stop < extent.hi ? [upright_rules(ctx); extent.stop] :
                 upright_rules(ctx),
                 min_sess_h,
@@ -1577,11 +1592,11 @@ function session_figure(
             )
         text!(
             ax_s2,
-            side === :right ? 0.985 : 0.015,
+            anchor,
             0.985,
             text = lost_text,
             space = :relative,
-            align = (side, :top),
+            align = (halign, :top),
             fontsize = style.fontsize_annotation,
             color = PlotTheme.COLOR_LOST,
         )

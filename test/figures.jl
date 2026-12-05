@@ -174,17 +174,6 @@ end
     @test measured[1].size[2] > full.panel_height + full.strip_height
     @test measured[2].size[2] ≈ narrow.scale * measured[1].size[2] rtol = 0.02
 
-    # An annotation moves to the end of the axis the upright rules leave free,
-    # and stays put when both ends carry one.
-    @test PlotTheme.annotation_side([0.1], 0.0, 10.0, 0.2) === :right
-    @test PlotTheme.annotation_side([9.5], 0.0, 10.0, 0.2) === :left
-    @test PlotTheme.annotation_side([0.5, 9.5], 0.0, 10.0, 0.2) === :right
-    @test PlotTheme.annotation_side(Float64[], 0.0, 0.0, 0.2) === :right
-    # Positions outside the axis do not count; one on the frame does.
-    @test PlotTheme.annotation_side([30.0], 0.0, 10.0, 0.2) === :right
-    @test PlotTheme.annotation_side([-5.0, 9.5], 0.0, 10.0, 0.2) === :left
-    @test PlotTheme.annotation_side([10.0], 0.0, 10.0, 0.2) === :left
-    @test PlotTheme.annotation_side([-5.0, 0.5, 9.5], 0.0, 10.0, 0.2) === :right
     # The anchor takes a free end, else the widest interval between the
     # rules that holds the block; positions outside the axis do not count.
     @test PlotTheme.annotation_anchor(Float64[], 0.0, 10.0, 0.2) == (0.985, :right)
@@ -198,6 +187,12 @@ end
           (0.985, :right)
     @test PlotTheme.annotation_anchor([-5.0, 20.0], 0.0, 10.0, 0.2) == (0.985, :right)
     @test PlotTheme.annotation_anchor([1.0], 0.0, 0.0, 0.2) == (0.985, :right)
+    # The block needs its width and two insets of 0.015: 0.23 of the axis for a
+    # width of 0.2.
+    @test PlotTheme.annotation_anchor([7.8], 0.0, 10.0, 0.2) == (0.015, :left)
+    @test PlotTheme.annotation_anchor([7.6], 0.0, 10.0, 0.2) == (0.985, :right)
+    @test PlotTheme.annotation_anchor([-5.0, 9.5], 0.0, 10.0, 0.2) == (0.015, :left)
+    @test PlotTheme.annotation_anchor([30.0], 0.0, 10.0, 0.2) == (0.985, :right)
     @test PlotTheme.annotation_fraction(full, "0 lost (0 %)") <
           PlotTheme.annotation_fraction(full, "1234 lost (12.34 %)")
     @test PlotTheme.annotation_fraction(full, "a"^500) == 0.45
@@ -839,6 +834,24 @@ end
         plot in block.scene.plots if
         plot isa Makie.Text && occursin("lost this session", string(plot.text[]))
     )
+    # The upright rules with a named line style (window edges, markers) at
+    # the abscissa `x`, over all panels.
+    named_rules_at(fig, x) = count(
+        plot ->
+            plot isa Makie.VLines &&
+            plot.linestyle[] isa Symbol &&
+            isapprox(maximum(Makie.data_limits(plot))[1], x; atol = 1e-9),
+        [
+            plot for block in fig.content if block isa Makie.Axis for
+            plot in block.scene.plots
+        ],
+    )
+    # The end of the axis at which the loss label of the summary strip sits.
+    strip_label_side(fig) = only(
+        plot.align[][1] for block in fig.content if block isa Makie.Axis for
+        plot in block.scene.plots if
+        plot isa Makie.Text && occursin("lost (", string(plot.text[]))
+    )
 
     # Halted at 06:20, with three things declared for after the stop: a
     # marker at 06:22, a blackout from 06:22, and the end, at 06:24, of a
@@ -848,8 +861,9 @@ end
     # neither. The summary of the same run, on its axis of one hour, ends at
     # the stop as well. On a window the run covers in full the series reach
     # its end. The end of the run is marked by a rule on every panel and
-    # listed; the guide of the recorder capacity is listed where it is drawn,
-    # in the summary.
+    # listed, and closes the recorder overflow in place of an edge of its
+    # own; the guide of the recorder capacity, a level far above the buffer
+    # of this run, is neither drawn nor listed.
     blackout_after_stop = """
         [[disruption.events]]
         start_day = $(22 / 1440)
@@ -889,12 +903,40 @@ end
             # A session figure draws no guide of the recorder capacity, with a
             # recorder-full band or without.
             @test !("Recorder capacity" in legend_labels(session)) && !has_guide(session)
-            # The summary of a run with a recorder overflow draws the guide.
-            @test "Recorder capacity" in legend_labels(summary) && has_guide(summary)
+            # The level, 6720 batches, lies far above the buffer axis of this
+            # run (top 10), so the summary neither draws nor lists it.
+            @test !("Recorder capacity" in legend_labels(summary)) && !has_guide(summary)
+            # The closing edge of the overflow is left to the end-of-run rule;
+            # its opening edge stands on both panels.
+            @test named_rules_at(session, 20 / 60) == 0
+            @test named_rules_at(session, 8 / 60) == 2
             full = MissionFigures.session_figure(ctx, window(-5, 15))
             @test drawn_to(full) ≈ 15 / 60
             @test isempty(run_end_rules(full))
             @test !("End of run" in legend_labels(full))
+        end
+    end
+
+    # The recorder full at its capacity of 6720 batches from 06:08: the summary
+    # draws the level inside its buffer axis and lists it; the session figure
+    # of the same run lists the window alone.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (8, 6720), (10, 6720)])
+        TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test ctx.recorder_capacity == 6720
+        PlotTheme.figure_scope() do
+            summary = MissionFigures.summary_figure(ctx)
+            @test has_guide(summary)
+            @test "Recorder capacity" in legend_labels(summary)
+            @test "Recorder full" in legend_labels(summary)
+            session = MissionFigures.session_figure(ctx, window(5, 25))
+            @test !has_guide(session)
+            @test !("Recorder capacity" in legend_labels(session))
+            @test "Recorder full" in legend_labels(session)
         end
     end
 
@@ -993,6 +1035,22 @@ end
         end
     end
 
+    # The receiver lost at 06:30 on a run halted at 07:30, the end of its
+    # summary axis: no end-of-run rule stands there, and the outage keeps its
+    # closing edge on the frame, on both panels.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (20, 7)]; wall_seconds = 180.0)
+        component_event(dir, 30, "receiver", "down")
+        component_event(dir, 90, "emitter", "stop")
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 1.5
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.summary_figure(ctx)
+            @test isempty(run_end_rules(fig))
+            @test named_rules_at(fig, 1.5) == 2 && named_rules_at(fig, 0.5) == 2
+        end
+    end
+
     # A disruption that only touches an end of the plotted range leaves
     # nothing, neither band nor rule; one that reaches into it leaves its band
     # and the rule of the end that lies inside.
@@ -1019,7 +1077,12 @@ end
     # figure. The label takes the right end of the axis unless a rule stands in
     # the right fifth it needs and none in the left: the end of the run does,
     # at 88 % of the window to 06:22, and does not at 75 % of the window to
-    # 06:25; a window the run covers has no such rule.
+    # 06:25; a window the run covers has no such rule. At 79 % of the window
+    # to 06:24 the rule lies outside the right fifth but inside the 0.228 the
+    # label needs with its insets. A marker at 06:06 takes the left end as
+    # well, and the label goes to the middle of the gap. The summary has three
+    # panels, so three rules at the stop, and the rule at a third of its axis
+    # leaves the right end free.
     mktempdir() do dir
         fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
         for component in ("emitter", "receiver")
@@ -1034,6 +1097,36 @@ end
                   :right
             @test lost_label_side(MissionFigures.session_figure(ctx, window(-5, 15))) ===
                   :right
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 24))) ===
+                  :left
+            summary = MissionFigures.summary_figure(ctx)
+            @test length(run_end_rules(summary)) == 3
+            @test all(≈(20 / 60), run_end_rules(summary))
+            @test strip_label_side(summary) === :right
+        end
+        write(
+            joinpath(dir, "markers.csv"),
+            "SimTime,Label,PayloadRow\n2035-01-01T06:06:00,probe,1\n",
+        )
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 22))) ===
+                  :center
+        end
+    end
+
+    # The same losses on a run halted at 06:54, nine tenths of the one-hour
+    # axis of its summary: the end-of-run rule stands where the strip label
+    # would sit, and the label takes the left end.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2), wall_seconds = 60.0)
+        for component in ("emitter", "receiver")
+            component_event(dir, 54, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 54 / 60
+        PlotTheme.figure_scope() do
+            @test strip_label_side(MissionFigures.summary_figure(ctx)) === :left
         end
     end
 
