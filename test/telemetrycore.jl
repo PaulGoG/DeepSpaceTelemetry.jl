@@ -1096,13 +1096,18 @@ end
             cfg,
         )
     end
-    # The header and the fields of a schedule may be quoted.
+    # The header and the fields of a schedule may be quoted, the header
+    # padded with spaces or preceded by a byte-order mark, and the columns
+    # in either order.
     mktempdir() do dir
         feeds = (
             "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
             "\"Start\",\"DurationHours\"\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
             "\"Start\",\"DurationHours\"\n\"2035-01-01T08:00:00\",\"6.0\"\n" *
             "\"2035-01-02T09:30:00\",\"4.5\"\n",
+            "\ufeffStart,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
+            "Start, DurationHours\n2035-01-01T08:00:00, 6.0\n2035-01-02T09:30:00, 4.5\n",
+            "DurationHours, Start\n6.0, 2035-01-01T08:00:00\n4.5, 2035-01-02T09:30:00\n",
         )
         for (i, text) in enumerate(feeds)
             path = joinpath(dir, "quoted_$i.csv")
@@ -1207,10 +1212,10 @@ end
     beyond = grid_error(4.0 + 2e-9, 1.0)
     @test beyond isa ArgumentError && occursin("is not an integer", beyond.msg)
     @test 4.35 * 100.0 != 435.0 && grid_error(4.35, 100.0) === nothing
-    # Above 2²³ samples per segment the bound is two units in the last place
-    # of the product: the decimal products 30000035 and 12000006 are one
-    # unit off in Float64 and accepted, half a sample at 2²³ and 2²⁴ and a
-    # millionth of a sample beyond 3·10⁷ (far above 7.5·10⁻⁹) are not.
+    # From 2²² samples per segment on the bound is two units in the last
+    # place of the product: the decimal products 30000035 and 12000006 are
+    # one unit off in Float64 and accepted, half a sample at 2²³ and 2²⁴ and
+    # a millionth of a sample beyond 3·10⁷ (far above 7.5·10⁻⁹) are not.
     @test 300000.35 * 100.0 != 3.0000035e7
     @test grid_error(300000.35, 100.0) === nothing
     @test grid_error(20000.01, 600.0) === nothing
@@ -1218,6 +1223,17 @@ end
         err = grid_error(rate, segment)
         @test err isa ArgumentError && occursin("is not an integer", err.msg)
     end
+    # The allowance is two units in the last place, not more: at 3·10⁷
+    # samples a product two units above the integer is accepted and one
+    # three units above it refused. The bound takes over from 10⁻⁹ at 2²²
+    # samples, where two units reach 1.9·10⁻⁹.
+    @test grid_error(nextfloat(3.0e7, 2), 1.0) === nothing
+    three = grid_error(nextfloat(3.0e7, 3), 1.0)
+    @test three isa ArgumentError && occursin("is not an integer", three.msg)
+    @test grid_error(nextfloat(4194304.0, 2), 1.0) === nothing
+    @test grid_error(prevfloat(4194304.0, 2), 1.0) === nothing
+    low = grid_error(prevfloat(4194304.0, 3), 1.0)
+    @test low isa ArgumentError && occursin("is not an integer", low.msg)
 end
 
 @testset "Data root inside a package depot" begin

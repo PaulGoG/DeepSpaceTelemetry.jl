@@ -28,11 +28,12 @@ end
 """
     csv_header(path::AbstractString) -> Vector{String}
 
-The column names of a CSV file from its first line: split on commas,
-surrounding whitespace and double quotes removed. Empty for an empty file.
+The column names of a CSV file from its first line: a byte-order mark
+dropped, split on commas, surrounding whitespace and double quotes removed.
+Empty for an empty file.
 """
 function csv_header(path::AbstractString)
-    line = readline(path)
+    line = lstrip(readline(path), '\ufeff')
     isempty(line) && return String[]
     return [String(strip(strip(strip(field), '"'))) for field in split(line, ',')]
 end
@@ -43,13 +44,19 @@ end
 The table of a contact-schedule CSV (`contacts.schedule_csv`), its `Start`
 column as text whatever the form of the cells, so that the instants are
 parsed, and reported when they do not parse, by one function
-([`parsed_datetime`](@ref)). The header may be quoted
+([`parsed_datetime`](@ref)). The header may be quoted, padded with spaces
+after its commas, or preceded by a byte-order mark
 ([`csv_header`](@ref)). The columns are not checked here.
 """
 function read_schedule_csv(path::AbstractString)
     return "Start" in csv_header(path) ?
-           CSV.read(path, DataFrame; types = Dict(:Start => String), stringtype = String) :
-           CSV.read(path, DataFrame; stringtype = String)
+           CSV.read(
+        path,
+        DataFrame;
+        types = Dict(:Start => String),
+        stringtype = String,
+        stripwhitespace = true,
+    ) : CSV.read(path, DataFrame; stringtype = String, stripwhitespace = true)
 end
 
 """
