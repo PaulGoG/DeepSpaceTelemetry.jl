@@ -929,7 +929,10 @@ const STRANDED_IDLE_SEC = 60.0
 Names of the liveness files of the mission driver in a run directory, the
 emitter's first. [`TelemetryCore.run_ticks!`](@ref) removes them when it
 ends, by return or by exception, so one that is left in a directory without
-a process belongs to a driver that was killed inside the mission phase.
+a process belongs to a driver that was killed inside the mission phase,
+unless its removal failed: the driver then reports the file in the log, and
+a supervisor that had ended its mission phase says so in
+`RUN_POSTPROCESSING` ([`complete_run`](@ref)).
 """
 const HEARTBEAT_FILES = ("emitter_alive", "receiver_alive")
 
@@ -940,7 +943,9 @@ The content of `RUN_ACTIVE`: the host name and the ID of the process that
 holds the run directory, as the two TOML keys `host` and `pid`.
 [`run_mission`](@ref) writes it when it creates the sentinel and
 [`complete_run`](@ref) when it takes a stranded directory;
-[`run_owner`](@ref) reads it.
+[`run_owner`](@ref) reads it. The supervisor writes the same record into
+`RUN_POSTPROCESSING` when its mission phase has ended
+([`execute_mission!`](@ref)).
 """
 owner_record() = sprint(
     io -> TOML.print(io, Dict{String,Any}("host" => gethostname(), "pid" => getpid())),
@@ -970,7 +975,8 @@ end
 
 Whether a process with the ID `pid` exists on this host. Signal 0 of
 `uv_kill` tests the ID and sends nothing; a process of another user counts
-as alive.
+as alive. A process that has ended and that its parent has not yet reaped
+counts as alive too.
 """
 process_alive(pid::Integer) =
     0 < pid <= typemax(Cint) && ccall(:uv_kill, Cint, (Cint, Cint), pid, 0) != Base.UV_ESRCH
@@ -982,12 +988,16 @@ The modification time [s since the Unix epoch] of the most recently written
 file anywhere under `run_dir`; `0.0` for a tree without files. The
 components write below the run directory (`onboard/`, `link/`, `ground/`,
 `lost/`), the post-processing into `masks/` and `plots/`, so the whole tree
-is read. A directory that disappears during the walk is skipped: a tree
-that changes is being written.
+is read. A directory that disappears during the walk is skipped; a
+directory that cannot be read ends it with the error of the system
+(`Base.IOError`), so that an unreadable tree is not taken for a silent one.
 """
 function newest_write(run_dir::String)
+    # A directory that vanished during the walk is skipped. Any other error
+    # ends the walk: a part of the tree that cannot be read is not silent.
+    skip_vanished(e) = e isa Base.IOError && e.code == Base.UV_ENOENT ? nothing : throw(e)
     newest = 0.0
-    for (dir, _, files) in walkdir(run_dir; onerror = _ -> nothing), name in files
+    for (dir, _, files) in walkdir(run_dir; onerror = skip_vanished), name in files
         newest = max(newest, mtime(joinpath(dir, name)))
     end
     return newest
@@ -1008,6 +1018,49 @@ function remove_heartbeats(run_dir::String)
             @warn "[RUN] The heartbeat file $name could not be removed." exception = e
         end
     end
+    return nothing
+end
+
+"""
+    finish_supervised!(run_dir::String, completed::Bool)
+
+The sentinels a supervisor leaves when its lifecycle ends: `RUN_COMPLETE`,
+or `RUN_ABORTED` when `completed` is false, written first so that a
+consumer always finds a terminal sentinel; then the other terminal sentinel,
+`RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. The
+verdict of the process that ran the mission stands alone, also when a
+forced settlement by another process wrote the other sentinel meanwhile.
+"""
+function finish_supervised!(run_dir::String, completed::Bool)
+    sentinel(name) = joinpath(run_dir, name)
+    touch(sentinel(completed ? "RUN_COMPLETE" : "RUN_ABORTED"))
+    rm(sentinel(completed ? "RUN_ABORTED" : "RUN_COMPLETE"), force = true)
+    rm(sentinel("RUN_ACTIVE"), force = true)
+    rm(sentinel("RUN_POSTPROCESSING"), force = true)
+    remove_heartbeats(run_dir)
+    return nothing
+end
+
+"""
+    finish_settlement!(run_dir::String, ended::Bool)
+
+The sentinels [`complete_run`](@ref) leaves: `RUN_COMPLETE` when the
+mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
+`RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. A
+settlement never removes the other terminal sentinel: when that one stands,
+a supervisor ended meanwhile, which only a forced settlement of a live run
+allows, and the settlement withdraws its own. With
+[`finish_supervised!`](@ref) this leaves the supervisor's sentinel alone
+in whatever order the two finalizers interleave.
+"""
+function finish_settlement!(run_dir::String, ended::Bool)
+    sentinel(name) = joinpath(run_dir, name)
+    mine, other = ended ? ("RUN_COMPLETE", "RUN_ABORTED") : ("RUN_ABORTED", "RUN_COMPLETE")
+    touch(sentinel(mine))
+    isfile(sentinel(other)) && rm(sentinel(mine), force = true)
+    rm(sentinel("RUN_ACTIVE"), force = true)
+    rm(sentinel("RUN_POSTPROCESSING"), force = true)
+    remove_heartbeats(run_dir)
     return nothing
 end
 
@@ -1069,7 +1122,8 @@ function mission_ended(run_dir::String, anchor)
 end
 
 """
-    complete_run(run_id::AbstractString; force = false, orig_stdout = stdout,
+    complete_run(run_id::AbstractString; force = false,
+                 idle_sec = STRANDED_IDLE_SEC, orig_stdout = stdout,
                  data_root = TelemetryCore.DATA_ROOT[]) -> String
 
 Completes a stranded run: a run directory that holds `RUN_ACTIVE` and neither
@@ -1084,9 +1138,12 @@ A heartbeat file left in the directory ([`HEARTBEAT_FILES`](@ref)) decides
 first. The driver removes both files when it ends, so one that remains
 belongs to a process killed inside the mission phase: the run is settled as
 `RUN_ABORTED` whatever its profile holds, and a `RUN_POSTPROCESSING` beside
-the heartbeat, which only an earlier settlement can have left, is removed.
-Without a heartbeat file the mission phase counts as ended when
-`RUN_POSTPROCESSING` is present or, failing that, when
+the heartbeat, which only an earlier settlement can have left, is removed. A
+`RUN_POSTPROCESSING` with content is another matter: since 3.5.2 the
+supervisor writes its record into the marker when its driver has returned,
+so a heartbeat file beside such a marker is one that could not be removed,
+and the mission phase had ended. Without a heartbeat file the mission phase
+counts as ended when `RUN_POSTPROCESSING` is present or, failing that, when
 [`mission_ended`](@ref) holds for `clock_anchor.toml`: the metrics profile
 reaches the horizon (or, for a wall anchor written before 2.8.0, the wall
 deadline) within its tolerance. The profile rule serves a process killed
@@ -1106,16 +1163,20 @@ directory ([`owner_record`](@ref)): a directory whose owner is a process
 alive on this host is live, however long it has been silent. Where the
 sentinel names no owner, or one on another host, the time of the last write
 anywhere under the directory decides ([`newest_write`](@ref)): within
-[`STRANDED_IDLE_SEC`](@ref) seconds a supervisor may still be at work. The
-settlement itself holds the directory under its own owner record. Returns
-the run directory.
+`idle_sec` seconds, by default [`STRANDED_IDLE_SEC`](@ref), a supervisor may
+still be at work. The settlement itself holds the directory under its own
+owner record, written once the run's snapshot has been read, and leaves its
+sentinels through [`finish_settlement!`](@ref). Two settlements started at
+the same instant are not kept apart. Returns the run directory.
 """
 function complete_run(
     run_id::AbstractString;
     force::Bool = false,
+    idle_sec::Real = STRANDED_IDLE_SEC,
     orig_stdout::IO = stdout,
     data_root::AbstractString = TelemetryCore.DATA_ROOT[],
 )
+    idle_sec >= 0 || throw(ArgumentError("[RUN] idle_sec must be ≥ 0 (got $idle_sec)."))
     run_dir = TelemetryCore.run_directory(String(run_id), String(data_root))
     isdir(run_dir) || throw(ArgumentError("[RUN] No run directory $run_dir."))
     sentinel(name) = joinpath(run_dir, name)
@@ -1133,9 +1194,13 @@ function complete_run(
        owner !== nothing &&
        owner.host == gethostname() &&
        process_alive(owner.pid)
+        holder =
+            owner.pid == getpid() ?
+            "this process ($(owner.pid)), in which a mission or an earlier settlement took it" :
+            "process $(owner.pid) on this host, which is alive"
         throw(
             ArgumentError(
-                "[RUN] $run_id is held by process $(owner.pid) on this host, which is alive: the run may be live. Pass force = true if that process is not its supervisor.",
+                "[RUN] $run_id is held by $holder: the run may be live. Pass force = true if no supervisor of this run is running.",
             ),
         )
     end
@@ -1154,18 +1219,20 @@ function complete_run(
         )
     end
     idle = time() - newest_write(run_dir)
-    if !force && idle < STRANDED_IDLE_SEC
+    if !force && idle < idle_sec
         throw(
             ArgumentError(
                 "[RUN] $run_id was written to $(round(Int, idle)) s ago: a supervisor may still be post-processing. Pass force = true once no process owns the directory.",
             ),
         )
     end
-    # The directory is this process's from here on.
-    write(sentinel("RUN_ACTIVE"), owner_record())
     # A heartbeat file left behind: the driver never returned, so the mission
-    # phase did not end, whatever the profile or an earlier marker says.
-    driver_killed = any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
+    # phase did not end, whatever the profile or an empty marker says. A
+    # marker with content is the supervisor's own record that its driver had
+    # returned: a heartbeat file beside it is one that could not be removed.
+    marker = sentinel("RUN_POSTPROCESSING")
+    returned = isfile(marker) && filesize(marker) > 0
+    driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
     ended =
         !driver_killed &&
         (isfile(sentinel("RUN_POSTPROCESSING")) || mission_ended(run_dir, anchor))
@@ -1176,19 +1243,17 @@ function complete_run(
     end
     cfg = TelemetryCore.load_run_config(run_dir)
     plan = post_processing_plan(cfg)
+    # The directory is this process's from here on. The record is written
+    # once the snapshot has been read: a failure before that leaves the
+    # sentinel as it was found.
+    write(sentinel("RUN_ACTIVE"), owner_record())
     with_supervisor_log(run_dir, plan.retention.log_rotate_bytes; append = true) do
         @info "[RUN] Completing a stranded run: post-processing from the data on disk." run_id mission_phase =
             ended ? "ended" : "interrupted"
         try
             post_process!(plan, run_dir; orig_stdout = orig_stdout)
         finally
-            # The terminal sentinel first: a consumer always finds one, and
-            # only one.
-            touch(sentinel(ended ? "RUN_COMPLETE" : "RUN_ABORTED"))
-            rm(sentinel(ended ? "RUN_ABORTED" : "RUN_COMPLETE"), force = true)
-            rm(sentinel("RUN_ACTIVE"), force = true)
-            rm(sentinel("RUN_POSTPROCESSING"), force = true)
-            remove_heartbeats(run_dir)
+            finish_settlement!(run_dir, ended)
         end
         if ended
             @info "[RUN] Settled as RUN_COMPLETE."
@@ -1308,9 +1373,9 @@ which receives `figures`). Both modes run one path: a
 in tick mode, `speed_up · mission_wall_seconds` in wall mode), with its
 persisted anchor, and the cooperative component tasks driven on this thread
 ([`supervise_ticks!`](@ref)), with the heartbeat files `emitter_alive` and
-`receiver_alive`. Touches `RUN_POSTPROCESSING` at the end of the
-mission phase; the other lifecycle sentinels belong to
-[`run_mission`](@ref), its caller.
+`receiver_alive`. Writes the supervisor's record into `RUN_POSTPROCESSING`
+at the end of the mission phase ([`owner_record`](@ref)); the other
+lifecycle sentinels belong to [`run_mission`](@ref), its caller.
 """
 function execute_mission!(
     plan::MissionPlan,
@@ -1408,7 +1473,9 @@ function execute_mission!(
 
     # Mission phase over: payload and event logs are final; only derived
     # products are written from here on.
-    touch(joinpath(run_dir, "RUN_POSTPROCESSING"))
+    # The marker carries the supervisor's record: the statement, by the
+    # process that ran it, that the driver returned.
+    write(joinpath(run_dir, "RUN_POSTPROCESSING"), owner_record())
     post_process!(plan, run_dir; orig_stdout = orig_stdout, figures = figures)
     println(orig_stdout, "\n=== MISSION COMPLETE ===")
     println(orig_stdout, "Results saved in: $run_dir")
@@ -1471,15 +1538,8 @@ function run_mission(
     finally
         # Sentinels consistent on every exit path: an abort before lifecycle
         # end must not strand RUN_ACTIVE (a consumer would see a live run
-        # with no process). The terminal sentinel is written first, so a
-        # consumer always finds one. One terminal sentinel stands at the end,
-        # also when a forced settlement by another process wrote the other one
-        # meanwhile.
-        touch(joinpath(run_dir, completed ? "RUN_COMPLETE" : "RUN_ABORTED"))
-        rm(joinpath(run_dir, completed ? "RUN_ABORTED" : "RUN_COMPLETE"), force = true)
-        rm(joinpath(run_dir, "RUN_ACTIVE"), force = true)
-        rm(joinpath(run_dir, "RUN_POSTPROCESSING"), force = true)
-        remove_heartbeats(run_dir)
+        # with no process).
+        finish_supervised!(run_dir, completed)
     end
     return run_dir
 end

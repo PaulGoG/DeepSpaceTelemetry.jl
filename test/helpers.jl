@@ -52,6 +52,52 @@ function assert_clean_run(run_dir::AbstractString; faults::Bool = false)
 end
 
 """
+    removal_blocked() -> Bool
+
+Whether the permission bits of a directory forbid the removal of a file in
+it here: not on Windows, and not for the superuser. Decided by a probe in a
+temporary directory.
+"""
+function removal_blocked()
+    Sys.iswindows() && return false
+    return mktempdir() do probe
+        file = joinpath(probe, "f")
+        touch(file)
+        chmod(probe, 0o555)
+        blocked = try
+            rm(file)
+            false
+        catch e
+            e isa Base.IOError || rethrow()
+            true
+        end
+        chmod(probe, 0o755)
+        blocked
+    end
+end
+
+"""
+    FileProbeLogger(path)
+
+A logger that reads the file at `path` at every message it receives and
+keeps the last content that was not empty in `seen[]`: the state of a
+sentinel while the code under test runs.
+"""
+struct FileProbeLogger <: Logging.AbstractLogger
+    path::String
+    seen::Base.RefValue{String}
+end
+FileProbeLogger(path::AbstractString) = FileProbeLogger(String(path), Ref(""))
+Logging.min_enabled_level(::FileProbeLogger) = Logging.Info
+Logging.shouldlog(::FileProbeLogger, args...) = true
+Logging.catch_exceptions(::FileProbeLogger) = false
+function Logging.handle_message(probe::FileProbeLogger, args...; kwargs...)
+    text = isfile(probe.path) ? read(probe.path, String) : ""
+    isempty(text) || (probe.seen[] = text)
+    return nothing
+end
+
+"""
     drive_components(clock; emitter, receiver, should_stop) -> Nothing
 
 Runs one emitter and one receiver on the tick driver until the clock's

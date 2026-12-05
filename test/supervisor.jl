@@ -958,6 +958,16 @@ end
         @test Metrology.run_end(run_dir) == record_end
         @test due() == 35
 
+        # A marker with the supervisor's record beside a heartbeat file: the
+        # driver had returned and the file could not be removed. The mission
+        # phase had ended.
+        strand!(heartbeats = true)
+        write(joinpath(run_dir, "RUN_POSTPROCESSING"), Supervisor.owner_record())
+        complete()
+        @test state() == ["RUN_COMPLETE"]
+        @test Metrology.run_end(run_dir) == horizon
+        @test due() == 36
+
         # One heartbeat file is evidence enough: a process killed while the
         # driver touched or removed the pair leaves a single file.
         strand!(heartbeats = false)
@@ -1046,23 +1056,30 @@ end
         end
         rm(joinpath(run_dir, "RUN_COMPLETE"))
         sentinel = joinpath(run_dir, "RUN_ACTIVE")
-        complete(; force::Bool = false) = with_logger(NullLogger()) do
+        complete(;
+            force::Bool = false,
+            idle_sec::Float64 = Supervisor.STRANDED_IDLE_SEC,
+            logger = NullLogger(),
+        ) = with_logger(logger) do
             Supervisor.complete_run(
                 run_id;
                 force = force,
+                idle_sec = idle_sec,
                 orig_stdout = devnull,
                 data_root = root,
             )
         end
-        refusal(text) = begin
-            write(sentinel, text)
+        refused(; kwargs...) =
             try
-                complete()
+                complete(; kwargs...)
                 nothing
             catch e
                 e isa ArgumentError || rethrow()
                 e.msg
             end
+        refusal(text) = begin
+            write(sentinel, text)
+            refused()
         end
         unsettled() =
             isfile(sentinel) &&
@@ -1070,8 +1087,21 @@ end
             !isfile(joinpath(run_dir, "RUN_ABORTED"))
         # A process that is alive on this host holds the directory.
         message = refusal(Supervisor.owner_record())
-        @test message !== nothing && occursin("is held by process $(getpid())", message)
+        @test message !== nothing &&
+              occursin("is held by this process ($(getpid()))", message)
         @test unsettled()
+        # Another process of this host that is alive holds it as well.
+        child = run(`$(Base.julia_cmd()) --startup-file=no -e "sleep(60)"`; wait = false)
+        try
+            message = refusal("host = \"$(gethostname())\"\npid = $(getpid(child))\n")
+            @test message !== nothing && occursin(
+                "is held by process $(getpid(child)) on this host, which is alive",
+                message,
+            )
+            @test unsettled()
+        finally
+            kill(child)
+        end
         # No such process, another host, no owner, no record: the idle rule
         # refuses a directory written to a moment ago.
         for text in (
@@ -1086,10 +1116,41 @@ end
                   !occursin("is held by", message)
             @test unsettled()
         end
-        # With force the owner is overridden: the record reaches its horizon
-        # and no heartbeat file is left.
-        write(sentinel, Supervisor.owner_record())
-        @test complete(; force = true) == run_dir
+        # No owner, and every file directly in the directory older than the
+        # idle limit.
+        write(sentinel, "")
+        sleep(1.1)
+        # The newest file of the tree is younger than the limit, although
+        # no file directly in the directory is.
+        fresh = joinpath(run_dir, "ground", "fresh.tmp")
+        write(fresh, "x")
+        message = refused(; idle_sec = 1.0)
+        @test message !== nothing && occursin("was written to", message)
+        @test unsettled()
+        # A negative limit is no limit.
+        rm(fresh)
+        @test_throws "idle_sec" Supervisor.complete_run(
+            run_id;
+            idle_sec = -1.0,
+            orig_stdout = devnull,
+            data_root = root,
+        )
+        # A snapshot that cannot be read leaves the sentinel as found, even
+        # under force.
+        snapshot = joinpath(run_dir, "config_snapshot.toml")
+        saved = read(snapshot)
+        write(snapshot, "not a = [snapshot")
+        @test_throws ArgumentError complete(; force = true)
+        @test read(sentinel, String) == ""
+        @test unsettled()
+        write(snapshot, saved)
+        # Past the idle limit the settlement runs without force. It holds the
+        # directory under its own record while it works, and the record
+        # reaches its horizon with no heartbeat file left.
+        sleep(1.1)
+        probe = FileProbeLogger(sentinel)
+        @test complete(; idle_sec = 1.0, logger = probe) == run_dir
+        @test probe.seen[] == Supervisor.owner_record()
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
         @test !isfile(sentinel)
@@ -1111,6 +1172,9 @@ end
         run_id = "TEST_RUN_owner_paced_pid$(getpid())"
         path = joinpath(TelemetryCore.run_directory(run_id, root), "RUN_ACTIVE")
         seen = Ref("")
+        marker = FileProbeLogger(
+            joinpath(TelemetryCore.run_directory(run_id, root), "RUN_POSTPROCESSING"),
+        )
         done = Ref(false)
         watcher = @async while !done[]
             text = isfile(path) ? read(path, String) : ""
@@ -1118,7 +1182,7 @@ end
             sleep(0.02)
         end
         run_dir = try
-            with_logger(NullLogger()) do
+            with_logger(marker) do
                 Supervisor.run_mission(
                     cfg;
                     run_id = run_id,
@@ -1132,7 +1196,91 @@ end
             wait(watcher)
         end
         @test seen[] == Supervisor.owner_record()
+        # The marker of the post-processing phase carries the same record.
+        @test marker.seen[] == Supervisor.owner_record()
         @test !isfile(joinpath(run_dir, "RUN_ACTIVE"))
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+    end
+end
+
+@testset "Terminal sentinels of a run directory" begin
+    state(dir) = sort(readdir(dir))
+    # The supervisor's verdict stands alone, whatever else the directory held.
+    mktempdir() do dir
+        foreach(
+            name -> touch(joinpath(dir, name)),
+            (
+                "RUN_ABORTED",
+                "RUN_ACTIVE",
+                "RUN_POSTPROCESSING",
+                "emitter_alive",
+                "receiver_alive",
+            ),
+        )
+        Supervisor.finish_supervised!(dir, true)
+        @test state(dir) == ["RUN_COMPLETE"]
+    end
+    mktempdir() do dir
+        foreach(name -> touch(joinpath(dir, name)), ("RUN_COMPLETE", "RUN_ACTIVE"))
+        Supervisor.finish_supervised!(dir, false)
+        @test state(dir) == ["RUN_ABORTED"]
+    end
+    # A settlement writes its verdict and removes the working sentinels.
+    for (ended, verdict) in ((true, "RUN_COMPLETE"), (false, "RUN_ABORTED"))
+        mktempdir() do dir
+            foreach(
+                name -> touch(joinpath(dir, name)),
+                ("RUN_ACTIVE", "RUN_POSTPROCESSING", "emitter_alive"),
+            )
+            Supervisor.finish_settlement!(dir, ended)
+            @test state(dir) == [verdict]
+        end
+    end
+    # A supervisor that ended while a forced settlement ran has the last
+    # word: the settlement withdraws its own sentinel and leaves the other.
+    for (ended, standing) in ((false, "RUN_COMPLETE"), (true, "RUN_ABORTED"))
+        mktempdir() do dir
+            touch(joinpath(dir, standing))
+            Supervisor.finish_settlement!(dir, ended)
+            @test state(dir) == [standing]
+        end
+    end
+
+    if removal_blocked()
+        # Heartbeat files that cannot be removed are reported and left.
+        mktempdir() do dir
+            foreach(name -> touch(joinpath(dir, name)), Supervisor.HEARTBEAT_FILES)
+            try
+                chmod(dir, 0o555)
+                logs = Test.TestLogger(min_level = Logging.Warn)
+                result = with_logger(logs) do
+                    Supervisor.remove_heartbeats(dir)
+                end
+                @test result === nothing
+                @test count(
+                    r ->
+                        r.level == Logging.Warn &&
+                        occursin(r"could not be removed", string(r.message)),
+                    logs.logs,
+                ) == 2
+                @test all(name -> isfile(joinpath(dir, name)), Supervisor.HEARTBEAT_FILES)
+            finally
+                chmod(dir, 0o755)
+            end
+        end
+        # A directory that cannot be read fails the scan of the tree.
+        mktempdir() do dir
+            sub = joinpath(dir, "sub")
+            mkdir(sub)
+            write(joinpath(sub, "f"), "x")
+            try
+                chmod(sub, 0o000)
+                @test_throws Base.IOError Supervisor.newest_write(dir)
+            finally
+                chmod(sub, 0o755)
+            end
+        end
+    else
+        @info "Removal under a read-only directory: skipped, the permission bits do not forbid a removal here."
     end
 end

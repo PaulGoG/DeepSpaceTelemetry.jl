@@ -214,21 +214,7 @@ end
     # driver ends with the component's own exception. The permission bits of
     # a directory forbid the removal only off Windows and below the
     # superuser: a probe decides.
-    removal_blocked = !Sys.iswindows() && mktempdir() do probe
-        file = joinpath(probe, "f")
-        touch(file)
-        chmod(probe, 0o555)
-        blocked = try
-            rm(file)
-            false
-        catch e
-            e isa Base.IOError || rethrow()
-            true
-        end
-        chmod(probe, 0o755)
-        blocked
-    end
-    if removal_blocked
+    if removal_blocked()
         # The task locks the directory, then fails or returns.
         for fails in (true, false)
             mktempdir() do tmp
@@ -277,6 +263,8 @@ end
                 end
             end
         end
+    else
+        @info "Heartbeat removal under a read-only directory: skipped, the permission bits do not forbid a removal here."
     end
 end
 
