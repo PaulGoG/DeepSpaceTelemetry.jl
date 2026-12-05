@@ -38,6 +38,21 @@ function csv_header(path::AbstractString)
 end
 
 """
+    read_schedule_csv(path::AbstractString) -> DataFrame
+
+The table of a contact-schedule CSV (`contacts.schedule_csv`), its `Start`
+column as text whatever the form of the cells, so that the instants are
+parsed, and reported when they do not parse, by one function
+([`parsed_datetime`](@ref)). The header may be quoted
+([`csv_header`](@ref)). The columns are not checked here.
+"""
+function read_schedule_csv(path::AbstractString)
+    return "Start" in csv_header(path) ?
+           CSV.read(path, DataFrame; types = Dict(:Start => String), stringtype = String) :
+           CSV.read(path, DataFrame; stringtype = String)
+end
+
+"""
     load_run_config_with_source(run_dir::String) -> Tuple{Dict{String,Any},String}
 
 The configuration that produced a run, parsed from the run's own
@@ -1930,11 +1945,7 @@ function contacts_settings(cfg::AbstractDict)
     if !isempty(schedule_csv)
         path = schedule_csv_path(schedule_csv)
         isfile(path) || config_error("[CONFIG] contacts.schedule_csv not found: $path")
-        header = strip.(split(readline(path), ','))
-        df =
-            "Start" in header ?
-            CSV.read(path, DataFrame; types = Dict(:Start => String), stringtype = String) :
-            CSV.read(path, DataFrame; stringtype = String)
+        df = read_schedule_csv(path)
         for col in ("Start", "DurationHours")
             hasproperty(df, Symbol(col)) ||
                 config_error("[CONFIG] contacts.schedule_csv lacks the column $col.")

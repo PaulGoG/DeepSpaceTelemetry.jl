@@ -831,7 +831,7 @@ function next_rows!(cursor::FeedCursor)
         start = eol + 1
     end
     body = bytes[start:last_complete]
-    if complete_row(cursor.header, line)
+    if complete_row(cursor.header, line, cursor.feed)
         append!(body, codeunits(line))
         push!(body, UInt8('\n'))
         cursor.offset = size_read
@@ -851,8 +851,9 @@ end
 
 # Whether `line` holds every field of a row of the feed with header `header`:
 # the field count, the form of the instants and counters, and no empty field
-# other than `Batch`.
-function complete_row(header::AbstractString, line::AbstractString)
+# other than the `Batch` of a hole, which a generation gap leaves empty; an
+# arrival always names its batch.
+function complete_row(header::AbstractString, line::AbstractString, feed::Symbol)
     names = strip.(split(header, ','))
     fields = split(line, ',')
     length(fields) == length(names) || return false
@@ -862,7 +863,7 @@ function complete_row(header::AbstractString, line::AbstractString)
             occursin(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{1,3}$", field) || return false
         elseif name in ("Attempt", "RowFirst", "RowLast")
             occursin(r"^\d+$", field) || return false
-        elseif name != "Batch"
+        elseif name != "Batch" || feed !== :holes
             isempty(field) && return false
         end
     end

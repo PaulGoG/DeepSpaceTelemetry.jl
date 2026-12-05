@@ -29,7 +29,8 @@ Errors:
     `initial_downtime_days`, a non-integer `rng_seed`, a non-boolean
     `retention.enabled` or non-positive `[retention]` value, and a
     `retention.high_watermark_gb` above the storage budget
-  - a `sample_rate × segment_duration_sec` that is not an integer to 10⁻⁹:
+  - a `sample_rate × segment_duration_sec` that is not an integer to 10⁻⁹
+    (to two units in the last place of the product above 2²³ samples):
     the payload rows would leave the grid of the row tables
   - `data_source = "external"` with a missing file or with an
     `external_data_columns` entry absent from its header
@@ -184,7 +185,10 @@ function validate_config(cfg::AbstractDict)
     physics = physics_settings(cfg)
     segment_duration_sec = physics.segment_duration_sec
     n_samples = physics.sample_rate * segment_duration_sec
-    isapprox(n_samples, round(n_samples); atol = 1e-9) || config_error(
+    # 10⁻⁹ of a sample, or two units in the last place of the product where
+    # that is larger: above 2²³ samples the rounding of the product of two
+    # decimal inputs exceeds the absolute bound.
+    abs(n_samples - round(n_samples)) <= max(1e-9, 2 * eps(n_samples)) || config_error(
         "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples is not an integer: a segment would hold $(round(Int, n_samples)) samples, and the payload rows would no longer lie at (r − 1) / sample_rate, as the row tables (masks/gaps.csv, holes.csv, label_spans.csv) and the payload_row stamps require. Choose values whose product is an integer.",
     )
     if physics.data_source == "external"
