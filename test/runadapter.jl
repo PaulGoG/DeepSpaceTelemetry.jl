@@ -321,6 +321,15 @@
                 @test cursor.offset == filesize(rx_path) - ncodeunits(tail)
                 @test isempty(quiet(cursor))
             end
+            # Ended run: a last line with every field but the batch name is
+            # left out as well.
+            tail = "2035-01-01T06:08:00.0,,ingested,0"
+            write(rx_path, header * "\n" * row1 * "\n" * tail)
+            @test length(warned(ended)) == 1
+            cursor = RunAdapter.FeedCursor(ended, :arrivals)
+            @test length(warned(cursor)) == 1
+            @test cursor.offset == filesize(rx_path) - ncodeunits(tail)
+            @test isempty(quiet(cursor))
             # Ended run: a header alone, without newline, holds no row.
             write(rx_path, header)
             @test isempty(quiet(ended))

@@ -210,6 +210,74 @@ end
             @test !isfile(heartbeats[present])
         end
     end
+    # A heartbeat file that cannot be removed is reported and left, and the
+    # driver ends with the component's own exception. The permission bits of
+    # a directory forbid the removal only off Windows and below the
+    # superuser: a probe decides.
+    removal_blocked = !Sys.iswindows() && mktempdir() do probe
+        file = joinpath(probe, "f")
+        touch(file)
+        chmod(probe, 0o555)
+        blocked = try
+            rm(file)
+            false
+        catch e
+            e isa Base.IOError || rethrow()
+            true
+        end
+        chmod(probe, 0o755)
+        blocked
+    end
+    if removal_blocked
+        # The task locks the directory, then fails or returns.
+        for fails in (true, false)
+            mktempdir() do tmp
+                try
+                    clock = TelemetryCore.TickClock(epoch, epoch + Hour(1))
+                    heartbeats = Dict(
+                        :emitter => joinpath(tmp, "emitter_alive"),
+                        :receiver => joinpath(tmp, "receiver_alive"),
+                    )
+                    tasks = Dict{Symbol,Task}(
+                        :emitter => TelemetryCore.tick_spawn(
+                            clock,
+                            TelemetryCore.EMITTER_PRIORITY,
+                            () -> begin
+                                chmod(tmp, 0o555)
+                                fails && error("component fault")
+                                nothing
+                            end,
+                        ),
+                    )
+                    logs = Test.TestLogger(min_level = Logging.Warn)
+                    with_logger(logs) do
+                        if fails
+                            @test_throws TaskFailedException TelemetryCore.run_ticks!(
+                                clock,
+                                tasks;
+                                heartbeats = heartbeats,
+                            )
+                        else
+                            @test TelemetryCore.run_ticks!(
+                                clock,
+                                tasks;
+                                heartbeats = heartbeats,
+                            ) === nothing
+                        end
+                    end
+                    @test count(
+                        r ->
+                            r.level == Logging.Warn &&
+                            occursin(r"could not be removed", string(r.message)),
+                        logs.logs,
+                    ) == 2
+                    @test all(isfile, values(heartbeats))
+                finally
+                    chmod(tmp, 0o755)
+                end
+            end
+        end
+    end
 end
 
 @testset "Deterministic tick missions" begin

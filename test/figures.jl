@@ -125,6 +125,30 @@ end
         lost = :none,
     )
     @test quiet[1][3] == ["Link capacity", "Onboard buffer"] && isempty(quiet[3][3])
+    # The recorder-full window and the guide of the recorder capacity have
+    # their own gates, and the end of the run is the last entry of the events.
+    with_window = MissionFigures.figure_legend_entries(;
+        degraded = false,
+        blackout = false,
+        ramp = false,
+        lost = :none,
+        recorder = true,
+    )
+    @test with_window[1][3] == ["Link capacity", "Onboard buffer"]
+    @test with_window[3][3] == ["Recorder full"]
+    with_guide = MissionFigures.figure_legend_entries(;
+        degraded = false,
+        blackout = false,
+        ramp = false,
+        lost = :none,
+        recorder = true,
+        recorder_capacity = true,
+        marker = true,
+        run_end = true,
+    )
+    @test with_guide[1][3] == ["Link capacity", "Onboard buffer", "Recorder capacity"]
+    @test with_guide[3][3] == ["Recorder full", "Event marker", "End of run"]
+    @test all(length(group[2]) == length(group[3]) for group in with_guide)
 
     # The legend takes the row count at which Makie measures it inside the
     # figure width, the figure the height its fixed panels require, and both
@@ -156,6 +180,11 @@ end
     @test PlotTheme.annotation_side([9.5], 0.0, 10.0, 0.2) === :left
     @test PlotTheme.annotation_side([0.5, 9.5], 0.0, 10.0, 0.2) === :right
     @test PlotTheme.annotation_side(Float64[], 0.0, 0.0, 0.2) === :right
+    # Positions outside the axis do not count; one on the frame does.
+    @test PlotTheme.annotation_side([30.0], 0.0, 10.0, 0.2) === :right
+    @test PlotTheme.annotation_side([-5.0, 9.5], 0.0, 10.0, 0.2) === :left
+    @test PlotTheme.annotation_side([10.0], 0.0, 10.0, 0.2) === :left
+    @test PlotTheme.annotation_side([-5.0, 0.5, 9.5], 0.0, 10.0, 0.2) === :right
     # The anchor takes a free end, else the widest interval between the
     # rules that holds the block; positions outside the axis do not count.
     @test PlotTheme.annotation_anchor(Float64[], 0.0, 10.0, 0.2) == (0.985, :right)
@@ -401,7 +430,13 @@ end
     # counters held to the end of the receiver's record.
     t0 = DateTime(2035, 1, 1, 6)
     m(k) = t0 + Minute(k)
-    function fixture(dir, rows; extra = "", wall_seconds = 30.0)
+    function fixture(
+        dir,
+        rows;
+        extra = "",
+        wall_seconds = 30.0,
+        lost::Dict{Int,Int} = Dict{Int,Int}(),
+    )
         open(joinpath(dir, "config_snapshot.toml"), "w") do io
             write(io, """
                       [simulation]
@@ -429,7 +464,7 @@ end
                     0,
                     0,
                     0.0,
-                    0,
+                    get(lost, k, 0),
                     0,
                     false,
                 ),
@@ -786,6 +821,24 @@ end
         block in fig.content if block isa Makie.Axis for
         plot in block.scene.plots if plot isa Makie.VSpan
     )
+    # The end-of-run rules of a figure, by abscissa: the upright rules with a
+    # dash pattern of their own (every other rule carries a named style).
+    run_end_rules(fig) = Float64[
+        maximum(Makie.data_limits(plot))[1] for
+        block in fig.content if block isa Makie.Axis for plot in block.scene.plots if
+        plot isa Makie.VLines && plot.linestyle[] isa Makie.Linestyle
+    ]
+    # Whether a figure draws a level guide (the recorder capacity).
+    has_guide(fig) = any(
+        plot isa Makie.HLines for block in fig.content if block isa Makie.Axis for
+        plot in block.scene.plots
+    )
+    # The end of the axis at which the loss label of a session figure sits.
+    lost_label_side(fig) = only(
+        plot.align[][1] for block in fig.content if block isa Makie.Axis for
+        plot in block.scene.plots if
+        plot isa Makie.Text && occursin("lost this session", string(plot.text[]))
+    )
 
     # Halted at 06:20, with three things declared for after the stop: a
     # marker at 06:22, a blackout from 06:22, and the end, at 06:24, of a
@@ -794,7 +847,9 @@ end
     # is drawn and listed up to there, the marker and the blackout are
     # neither. The summary of the same run, on its axis of one hour, ends at
     # the stop as well. On a window the run covers in full the series reach
-    # its end.
+    # its end. The end of the run is marked by a rule on every panel and
+    # listed; the guide of the recorder capacity is listed where it is drawn,
+    # in the summary.
     blackout_after_stop = """
         [[disruption.events]]
         start_day = $(22 / 1440)
@@ -813,10 +868,9 @@ end
         @test all(only(ctx.scheduled_gap_spans) .≈ (15 / 60, 24 / 60))
         PlotTheme.figure_scope() do
             # The axes keep their spans: the window, and the one-hour floor.
-            for (fig, axis_end) in (
-                (MissionFigures.session_figure(ctx, window(5, 25)), 25 / 60),
-                (MissionFigures.summary_figure(ctx), 1.0),
-            )
+            session = MissionFigures.session_figure(ctx, window(5, 25))
+            summary = MissionFigures.summary_figure(ctx)
+            for (fig, axis_end) in ((session, 25 / 60), (summary, 1.0))
                 @test all(
                     block.limits[][1][2] ≈ axis_end for
                     block in fig.content if block isa Makie.Axis
@@ -825,9 +879,22 @@ end
                 labels = legend_labels(fig)
                 @test "Recorder full" in labels && "Generation gap" in labels
                 @test !("Event marker" in labels) && !("Blackout" in labels)
+                @test "End of run" in labels
+                # One rule per panel, at the stop.
+                rules = run_end_rules(fig)
+                @test length(rules) >= 2 && all(≈(20 / 60), rules)
+                @test ("Recorder capacity" in labels) == has_guide(fig)
             end
+            @test length(run_end_rules(session)) == 2  # two panels
+            # A session figure draws no guide of the recorder capacity, with a
+            # recorder-full band or without.
+            @test !("Recorder capacity" in legend_labels(session)) && !has_guide(session)
+            # The summary of a run with a recorder overflow draws the guide.
+            @test "Recorder capacity" in legend_labels(summary) && has_guide(summary)
             full = MissionFigures.session_figure(ctx, window(-5, 15))
             @test drawn_to(full) ≈ 15 / 60
+            @test isempty(run_end_rules(full))
+            @test !("End of run" in legend_labels(full))
         end
     end
 
@@ -913,11 +980,84 @@ end
         @test flags.outage
         @test !any((flags.blackout, flags.ramp, flags.scheduled_gap, flags.recorder))
         @test !flags.low_latency && !flags.marker
+        # A record that ends with its axis has no end-of-run rule.
+        @test !flags.run_end
+        gate(clip) =
+            MissionFigures.event_legend_flags(ctx, 0.0, 2.0; low_latency = true, clip).run_end
+        @test gate(1.5) && !gate(0.0) && !gate(2.0)
         PlotTheme.figure_scope() do
             fig = MissionFigures.summary_figure(ctx)
             @test "Component outage" in legend_labels(fig)
             @test drawn_to(fig) ≈ 1.5
+            @test isempty(run_end_rules(fig)) && !("End of run" in legend_labels(fig))
         end
+    end
+
+    # A disruption that only touches an end of the plotted range leaves
+    # nothing, neither band nor rule; one that reaches into it leaves its band
+    # and the rule of the end that lies inside.
+    PlotTheme.figure_scope() do
+        fig = Makie.Figure()
+        rules(ax) = Float64[
+            maximum(Makie.data_limits(plot))[1] for
+            plot in ax.scene.plots if plot isa Makie.VLines
+        ]
+        bands(ax) = count(plot -> plot isa Makie.VSpan, ax.scene.plots)
+        touching = Makie.Axis(fig[1, 1])
+        MissionFigures.shade_disruptions!(touching, 0.0, 10.0, [(10.0, 12.0, 13.0)])
+        MissionFigures.shade_disruptions!(touching, 0.0, 10.0, [(-3.0, -1.0, 0.0)])
+        @test isempty(touching.scene.plots)
+        late = Makie.Axis(fig[2, 1])
+        MissionFigures.shade_disruptions!(late, 0.0, 10.0, [(9.0, 12.0, 13.0)])
+        @test bands(late) == 1 && rules(late) ≈ [9.0]
+        early = Makie.Axis(fig[3, 1])
+        MissionFigures.shade_disruptions!(early, 0.0, 10.0, [(-2.0, 1.0, 1.0)])
+        @test bands(early) == 1 && rules(early) ≈ [1.0]
+    end
+
+    # Two batches lost at 06:15 on a run halted at 06:20, no other rule in the
+    # figure. The label takes the right end of the axis unless a rule stands in
+    # the right fifth it needs and none in the left: the end of the run does,
+    # at 88 % of the window to 06:22, and does not at 75 % of the window to
+    # 06:25; a window the run covers has no such rule.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 20 / 60
+        PlotTheme.figure_scope() do
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 22))) ===
+                  :left
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 25))) ===
+                  :right
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(-5, 15))) ===
+                  :right
+        end
+    end
+
+    # A run stopped at its epoch: one metrics row, the record of zero length.
+    # The summary keeps its floor of one hour, draws no end-of-run rule at the
+    # left frame, and renders.
+    mktempdir() do dir
+        fixture(dir, [(0, 5)])
+        for component in ("emitter", "receiver")
+            component_event(dir, 0, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test ctx.x_end == 0.0
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.summary_figure(ctx)
+            @test all(
+                block.limits[][1][2] ≈ 1.0 for block in fig.content if block isa Makie.Axis
+            )
+            @test isempty(run_end_rules(fig)) && !("End of run" in legend_labels(fig))
+        end
+        paths = with_logger(NullLogger()) do
+            MissionFigures.generate_mission_plots(dir)
+        end
+        @test any(endswith("mission_summary_global.png"), paths) && all(isfile, paths)
     end
 
     # The summary renders from the extended frame.

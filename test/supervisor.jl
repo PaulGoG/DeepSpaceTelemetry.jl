@@ -648,6 +648,38 @@ end
     end
     text = String(take!(io))
     @test occursin("8.0e30 batches per", text)
+    # Tick runs at 1e30 and 1e300 batches per hour: a batch needs less than a
+    # millisecond of link time at either rate, so the arrival instants on the
+    # millisecond grid cannot differ.
+    rx_files = Vector{UInt8}[]
+    for (label, rate) in (("e30", 1.0e30), ("e300", 1.0e300))
+        run_cfg = TelemetryCore.load_config(
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
+        )
+        delete!(run_cfg["telemetry"], "downlink_kbps")
+        delete!(run_cfg["telemetry"], "onboard_data_rate_kbps")
+        run_cfg["telemetry"]["max_batches_per_hour"] = rate
+        run_cfg = TelemetryCore.tick_configuration(run_cfg)
+        run_cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        mktempdir() do root
+            run_dir = with_logger(NullLogger()) do
+                Supervisor.run_mission(
+                    run_cfg;
+                    run_id = "TEST_RUN_rate_$(label)_pid$(getpid())",
+                    orig_stdout = devnull,
+                    figures = false,
+                    data_root = root,
+                )
+            end
+            assert_clean_run(run_dir)
+            @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+            rx_path = joinpath(run_dir, "events_rx.csv")
+            @test length(readlines(rx_path)) >= 2
+            push!(rx_files, read(rx_path))
+        end
+    end
+    @test length(rx_files) == 2 && rx_files[1] == rx_files[2]
 end
 
 @testset "Schedule CSV in the run snapshot" begin
@@ -689,6 +721,32 @@ end
             @test length(TelemetryCore.visibility_model(snapshot).schedule) == 2
             @test TelemetryCore.visibility_model(snapshot).schedule ==
                   TelemetryCore.visibility_model(cfg).schedule
+        end
+
+        # The same two passes in files with a quoted header, and with the
+        # header and the cells all quoted.
+        two_passes = Any[
+            Dict{String,Any}("start" => "2035-01-01T08:00:00", "duration_hours" => 6.0),
+            Dict{String,Any}("start" => "2035-01-02T09:30:00", "duration_hours" => 4.5),
+        ]
+        for (label, text) in (
+            (
+                "quoted_header",
+                "\"Start\",\"DurationHours\"\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
+            ),
+            (
+                "quoted_cells",
+                "\"Start\",\"DurationHours\"\n\"2035-01-01T08:00:00\",\"6.0\"\n\"2035-01-02T09:30:00\",\"4.5\"\n",
+            ),
+        )
+            quoted_path = joinpath(dir, "$label.csv")
+            write(quoted_path, text)
+            quoted = valid_test_cfg()
+            quoted["contacts"] = Dict{String,Any}("schedule_csv" => quoted_path)
+            quoted_plan = with_logger(NullLogger()) do
+                Supervisor.mission_plan(quoted)
+            end
+            @test quoted_plan.cfg["contacts"]["passes"] == two_passes
         end
 
         # A file the contacts reader refuses is refused before the run.
@@ -735,7 +793,10 @@ end
                 data_root = root,
             )
         end
-        @test count(isfile, joinpath.(run_dir, ["RUN_COMPLETE", "RUN_ABORTED"])) == 1
+        # The marker stands and no heartbeat file is left, so the mission
+        # phase had ended.
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
         @test !isfile(joinpath(run_dir, "RUN_ACTIVE"))
     end
 
@@ -815,13 +876,25 @@ end
             lines = readlines(path)
             col = findfirst(==(column), split(lines[1], ','))
             kept = [l for l in lines[2:end] if DateTime(split(l, ',')[col]) <= cut]
-            write(path, join([lines[1]; kept], '\n') * '\n')
+            # The feed is created at the first declared hole: a run killed
+            # before any hole has no such file.
+            if name == "holes.csv" && isempty(kept)
+                rm(path)
+            else
+                write(path, join([lines[1]; kept], '\n') * '\n')
+            end
         end
         for name in ("delivery_delay.csv", "alert_latency.csv", "descriptor.toml")
             rm(joinpath(run_dir, name); force = true)
         end
         rm(joinpath(run_dir, "masks"); recursive = true, force = true)
+        pristine = joinpath(root, "pristine")
+        cp(run_dir, pristine)
+        # Every case starts from the directory a killed process leaves, not
+        # from one that an earlier case settled.
         function strand!(; heartbeats::Bool, marker::Bool = false)
+            rm(run_dir; recursive = true)
+            cp(pristine, run_dir)
             for name in (
                 "RUN_COMPLETE",
                 "RUN_ABORTED",
@@ -849,6 +922,12 @@ end
             name -> startswith(name, "RUN_") || endswith(name, "_alive"),
             readdir(run_dir),
         )
+
+        # A line the process was writing when it died is no row of the record.
+        strand!(heartbeats = false)
+        profile = joinpath(run_dir, "mission_profile.csv")
+        open(io -> write(io, first(last(readlines(profile)), 13)), profile; append = true)
+        @test Supervisor.mission_ended(run_dir, TelemetryCore.load_clock_anchor(run_dir))
 
         # The profile alone takes the mission for ended: its last row lies
         # within 1 % of the span (14.4 min) of the horizon.
@@ -906,5 +985,154 @@ end
         @test state() == ["RUN_ABORTED"]
         @test Metrology.run_end(run_dir) == record_end
         @test due() == 35
+    end
+end
+
+@testset "A living owner holds its run directory" begin
+    # Liveness of a process ID: this process, an ID no host has, and IDs
+    # outside the positive range of a C int.
+    @test Supervisor.process_alive(getpid())
+    @test !Supervisor.process_alive(typemax(Int32))
+    @test !Supervisor.process_alive(0)
+    @test !Supervisor.process_alive(-1)
+    @test !Supervisor.process_alive(Int64(typemax(Int32)) + 1)
+
+    # The owner recorded in RUN_ACTIVE, by the content of the sentinel.
+    mktempdir() do dir
+        sentinel = joinpath(dir, "RUN_ACTIVE")
+        @test Supervisor.run_owner(dir) === nothing
+        for (text, expected) in (
+            ("", nothing),
+            (Supervisor.owner_record(), (; host = gethostname(), pid = getpid())),
+            ("host = \"alpha\"\npid = 4242\n", (; host = "alpha", pid = 4242)),
+            ("pid = 0\nhost = \"alpha\"\n", nothing),
+            ("pid = \"12\"\nhost = \"alpha\"\n", nothing),
+            ("host = \"alpha\"\n", nothing),
+            ("][", nothing),
+        )
+            write(sentinel, text)
+            @test Supervisor.run_owner(dir) == expected
+        end
+    end
+
+    # The newest write anywhere under the directory, subdirectories included.
+    mktempdir() do dir
+        @test Supervisor.newest_write(dir) == 0.0
+        write(joinpath(dir, "a"), "a")
+        sleep(1.1)
+        mkdir(joinpath(dir, "sub"))
+        write(joinpath(dir, "sub", "b"), "b")
+        @test Supervisor.newest_write(dir) == mtime(joinpath(dir, "sub", "b"))
+        @test Supervisor.newest_write(dir) > mtime(joinpath(dir, "a"))
+    end
+
+    # Refusals of complete_run by the owner record, on a run directory
+    # without RUN_COMPLETE.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_owner_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        rm(joinpath(run_dir, "RUN_COMPLETE"))
+        sentinel = joinpath(run_dir, "RUN_ACTIVE")
+        complete(; force::Bool = false) = with_logger(NullLogger()) do
+            Supervisor.complete_run(
+                run_id;
+                force = force,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+        end
+        refusal(text) = begin
+            write(sentinel, text)
+            try
+                complete()
+                nothing
+            catch e
+                e isa ArgumentError || rethrow()
+                e.msg
+            end
+        end
+        unsettled() =
+            isfile(sentinel) &&
+            !isfile(joinpath(run_dir, "RUN_COMPLETE")) &&
+            !isfile(joinpath(run_dir, "RUN_ABORTED"))
+        # A process that is alive on this host holds the directory.
+        message = refusal(Supervisor.owner_record())
+        @test message !== nothing && occursin("is held by process $(getpid())", message)
+        @test unsettled()
+        # No such process, another host, no owner, no record: the idle rule
+        # refuses a directory written to a moment ago.
+        for text in (
+            "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n",
+            "host = \"$(gethostname())-elsewhere\"\npid = $(getpid())\n",
+            "",
+            "][",
+        )
+            message = refusal(text)
+            @test message !== nothing &&
+                  occursin("was written to", message) &&
+                  !occursin("is held by", message)
+            @test unsettled()
+        end
+        # With force the owner is overridden: the record reaches its horizon
+        # and no heartbeat file is left.
+        write(sentinel, Supervisor.owner_record())
+        @test complete(; force = true) == run_dir
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
+        @test !isfile(sentinel)
+    end
+
+    # The sentinel of a running mission names its supervisor: a paced run of
+    # two seconds, the sentinel polled while it runs.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.load_config(scenario)
+        sim = cfg["simulation"]
+        sim["mode"] = "wall"
+        delete!(sim, "mission_days")
+        sim["speed_up"] = 43200.0
+        sim["mission_wall_seconds"] = 2.0
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_owner_paced_pid$(getpid())"
+        path = joinpath(TelemetryCore.run_directory(run_id, root), "RUN_ACTIVE")
+        seen = Ref("")
+        done = Ref(false)
+        watcher = @async while !done[]
+            text = isfile(path) ? read(path, String) : ""
+            isempty(text) || (seen[] = text)
+            sleep(0.02)
+        end
+        run_dir = try
+            with_logger(NullLogger()) do
+                Supervisor.run_mission(
+                    cfg;
+                    run_id = run_id,
+                    orig_stdout = devnull,
+                    figures = false,
+                    data_root = root,
+                )
+            end
+        finally
+            done[] = true
+            wait(watcher)
+        end
+        @test seen[] == Supervisor.owner_record()
+        @test !isfile(joinpath(run_dir, "RUN_ACTIVE"))
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
     end
 end
