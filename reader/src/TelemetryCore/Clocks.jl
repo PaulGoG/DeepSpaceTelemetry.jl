@@ -308,7 +308,9 @@ wakeup, exit within 0.5 s. An unpaced clock never sleeps.
 every file at the start, then at most once per
 [`HEARTBEAT_INTERVAL_MS`](@ref), after a release or between sleep chunks,
 and removes them when it ends, by return or by exception: a file that
-outlives the driver belongs to a process that was killed.
+outlives the driver belongs to a process that was killed. A file that cannot
+be removed is reported with a warning and left; the driver then ends as it
+would have without it.
 """
 function run_ticks!(
     clock::TickClock,
@@ -361,8 +363,16 @@ function run_ticks!(
             end
         end
     finally
-        # The files leave with the driver, however it ends.
-        foreach(path -> rm(path; force = true), values(heartbeats))
+        # The files leave with the driver, however it ends. One that cannot be
+        # removed is reported and left, so that the driver's own outcome stands.
+        for path in values(heartbeats)
+            try
+                rm(path; force = true)
+            catch e
+                e isa Base.IOError || rethrow()
+                @warn "[CLOCK] The heartbeat file $path could not be removed." exception = e
+            end
+        end
     end
     return nothing
 end
