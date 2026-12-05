@@ -16,6 +16,7 @@ using CairoMakie:
     Axis,
     Figure,
     LineElement,
+    Linestyle,
     MarkerElement,
     PolyElement,
     band!,
@@ -85,6 +86,13 @@ to that width ([`shade_spans!`](@ref)): a 15-minute generation gap on a seven-da
 would otherwise collapse to a line, unlike the band its legend entry shows.
 """
 const SPAN_MIN_VISIBLE_FRACTION = 0.006
+
+"""
+Line style of the end-of-run rule ([`mark_run_end!`](@ref)): a long dash, which no
+event marker (solid) and no edge of a shaded window (dashed, dotted, dash-dotted)
+carries.
+"""
+const RUN_END_LINESTYLE = Linestyle([0.0, 8.0, 11.0])
 
 """
     coalesce_spans(spans, min_gap::Real) -> Vector{NTuple{2,Float64}}
@@ -356,6 +364,31 @@ function mark_events!(
 end
 
 """
+    mark_run_end!(ax, x_end; style)
+
+Draws the end of the run onto `ax`: one upright rule at `x_end` [h since the
+mission epoch] in [`PlotTheme.COLOR_RUN_END`](@ref), long-dashed
+([`RUN_END_LINESTYLE`](@ref)), at the guide line width of `style`, behind
+the data. [`decorate_axis!`](@ref) draws it on an axis that runs on past
+the end of the record.
+"""
+function mark_run_end!(
+    ax,
+    x_end::Float64;
+    style::PlotTheme.PlotStyle = PlotTheme.PlotStyle(),
+)
+    l = vlines!(
+        ax,
+        [x_end],
+        color = (PlotTheme.COLOR_RUN_END, 0.7),
+        linestyle = RUN_END_LINESTYLE,
+        linewidth = style.linewidth_guide,
+    )
+    translate!(l, 0, 0, -97)
+    return ax
+end
+
+"""
     spans_overlap(spans, x_lo, x_hi, lo, hi) -> Bool
 
 `true` when the phase `[s[lo], s[hi]]` of any span has a part of positive
@@ -539,9 +572,10 @@ end
 Shades every disruption event onto `ax`, clamped to the plotted range: a
 uniform wash over the blackout, fading linearly to zero alpha across the
 recovery ramp as the capacity does, and dashed same-hue lines at the guide
-line width of `style` at event start and full recovery. The shading lies
-behind the data on every panel but above z = -100, where the white
-background of a twin axis would cover it.
+line width of `style` at event start and full recovery, for an event with a
+part of positive length inside the range: one that only touches an end of it
+leaves no rule. The shading lies behind the data on every panel but above
+z = -100, where the white background of a twin axis would cover it.
 """
 function shade_disruptions!(
     ax,
@@ -571,6 +605,8 @@ function shade_disruptions!(
                 translate!(v, 0, 0, -99)
             end
         end
+        # No rule for an event that only touches an end of the range.
+        max(b0, x_lo) < min(r1, x_hi) || continue
         for x_edge in (b0, r1)
             if x_lo <= x_edge <= x_hi
                 l = vlines!(
@@ -594,11 +630,12 @@ The event layers of a time axis over `[x_lo, x_hi]`, in drawing order: the
 disruptions ([`shade_disruptions!`](@ref)), the component outages
 ([`shade_spans!`](@ref)), the generation gaps
 ([`shade_generation_gaps!`](@ref)), with `low_latency` the low-latency
-periods ([`shade_low_latency!`](@ref)), and the event markers
-([`mark_events!`](@ref)). Nothing is drawn beyond `clip`, the end of the
-record on an axis that runs on past it; the minimum band width is that of
-the axis. [`event_legend_flags`](@ref) gates the legend with the same
-arguments.
+periods ([`shade_low_latency!`](@ref)), the event markers
+([`mark_events!`](@ref)), and, where `clip` lies inside the axis, the
+end-of-run rule at `clip` ([`mark_run_end!`](@ref)). Nothing else is drawn
+beyond `clip`, the end of the record on an axis that runs on past it; the
+minimum band width is that of the axis. [`event_legend_flags`](@ref) gates
+the legend with the same arguments.
 """
 function decorate_axis!(
     ax,
@@ -615,6 +652,7 @@ function decorate_axis!(
     shade_generation_gaps!(ax, x_lo, x_hi, ctx; style, clip)
     low_latency && shade_low_latency!(ax, x_lo, x_hi, ctx; style, clip)
     mark_events!(ax, x_lo, x_stop, ctx.marker_times; style)
+    x_lo < clip < x_hi && mark_run_end!(ax, clip; style)
     return ax
 end
 
@@ -624,11 +662,12 @@ end
 The gates of the event entries of a figure's legend
 ([`figure_legend_entries`](@ref)) for an axis decorated by
 [`decorate_axis!`](@ref) with the same arguments: `blackout`, `ramp`,
-`outage`, `scheduled_gap`, `recorder`, `low_latency` and `marker`, each
+`outage`, `scheduled_gap`, `recorder`, `low_latency`, `marker` and `run_end`, each
 `true` when that function draws the window or a marker. The blackout and
 the recovery ramp are drawn as they stand ([`spans_overlap`](@ref) up to
 `clip`), the other windows at their minimum width
-([`spans_visible`](@ref)).
+([`spans_visible`](@ref)). `run_end` holds where `clip` lies inside the axis, the
+condition of the end-of-run rule.
 """
 function event_legend_flags(
     ctx::PlotContext,
@@ -646,6 +685,7 @@ function event_legend_flags(
         recorder = spans_visible(drawn_recorder_spans(ctx, x_lo, x_hi), x_lo, x_hi; clip),
         low_latency = low_latency && spans_visible(ctx.low_latency_spans, x_lo, x_hi; clip),
         marker = any(x -> x_lo <= x <= x_stop, ctx.marker_times),
+        run_end = x_lo < clip < x_hi,
     )
 end
 
@@ -669,7 +709,9 @@ The `Link`, `Received`, and `Events` families of a figure's legend, each a
 `(title, elements, labels)` tuple for [`PlotTheme.figure_legend!`](@ref),
 holding only what the figure draws. `degraded` swaps the capacity entry for
 the nominal/effective pair; `blackout`, `ramp`, `outage`, `scheduled_gap`,
-`recorder`, `low_latency`, and `marker` gate their entries; `daily_mean`
+`recorder`, `low_latency`, `marker`, and `run_end` gate their entries;
+`recorder_capacity` gates the guide of the recorder capacity, which only the
+mission summary draws; `daily_mean`
 marks the capacity labels as daily means; `lost` is `:strip` (summary
 stairs and marks), `:marks` (session ✕ pins), or `:none`. Band+stair series
 get composite fill+edge patches, and labels name the series only
@@ -685,6 +727,8 @@ function figure_legend_entries(;
     recorder::Bool = false,
     low_latency::Bool = false,
     marker::Bool = false,
+    recorder_capacity::Bool = false,
+    run_end::Bool = false,
     daily_mean::Bool = false,
     style::PlotTheme.PlotStyle = PlotTheme.PlotStyle(),
 )
@@ -726,7 +770,7 @@ function figure_legend_entries(;
         ),
     )
     push!(link_labels, "Onboard buffer")
-    if recorder
+    if recorder_capacity
         push!(
             link_elems,
             LineElement(
@@ -792,6 +836,17 @@ function figure_legend_entries(;
             ),
         )
         push!(event_labels, "Event marker")
+    end
+    if run_end
+        push!(
+            event_elems,
+            LineElement(
+                color = (PlotTheme.COLOR_RUN_END, 0.7),
+                linestyle = RUN_END_LINESTYLE,
+                linewidth = style.linewidth_guide,
+            ),
+        )
+        push!(event_labels, "End of run")
     end
     return [
         ("Link", link_elems, link_labels),
@@ -1077,8 +1132,9 @@ loss channel was active, the Lost strip. Above
 each mission day ([`daily_mean_capacity`](@ref)). Count axes that reach 10⁴
 carry power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The
 axis has a floor of one hour; on a shorter run the link-capacity curves and
-the event layers end at the end of the run, while the guide of the recorder
-capacity, a level, spans the axis. Must run inside the telemetry theme.
+the event layers end at the end of the run, which a long-dashed rule marks
+([`mark_run_end!`](@ref)), while the guide of the recorder capacity, a level,
+spans the axis. Must run inside the telemetry theme.
 [`plot_mission_summary`](@ref) saves it.
 """
 function summary_figure(
@@ -1110,6 +1166,7 @@ function summary_figure(
     legend_flags = (
         degraded = show_nominal,
         event_legend_flags(ctx, 0.0, max_x_h; low_latency = true, clip = ctx.x_end)...,
+        recorder_capacity = !isnan(ctx.recorder_capacity),
         lost = ctx.show_lost_panel ? :strip : :none,
         daily_mean = daily_mean,
     )
@@ -1268,7 +1325,7 @@ function summary_figure(
             lost_final == 0 ? "0 lost (0 %)" :
             "$lost_final lost ($(round(pct, sigdigits = 3)) %)"
         anchor, halign = PlotTheme.annotation_anchor(
-            upright_rules(ctx),
+            ctx.x_end < max_x_h ? [upright_rules(ctx); ctx.x_end] : upright_rules(ctx),
             0.0,
             max_x_h,
             PlotTheme.annotation_fraction(style, lost_text),
@@ -1352,8 +1409,9 @@ low-latency period: smooth nominal and effective capacity with the onboard
 buffer on a twin axis, and the batches received within the window (total
 and archive share) with ✕ pins and a count badge for any losses. The axis
 spans the window; on a run whose record ends inside it the capacity curves,
-the event layers and the legend end at the end of the run and the received
-counts at the end of the receiver's record ([`session_extent`](@ref)).
+the event layers and the legend end at the end of the run, which a long-dashed
+rule marks ([`mark_run_end!`](@ref)), and the received counts at the end of the
+receiver's record ([`session_extent`](@ref)).
 Returns `nothing` when the window lies outside the run or holds fewer than
 two metrics rows. Must run inside the telemetry theme.
 [`plot_session`](@ref) saves it.
@@ -1511,6 +1569,7 @@ function session_figure(
         side =
             window.low_latency ? :right :
             PlotTheme.annotation_side(
+                extent.stop < extent.hi ? [upright_rules(ctx); extent.stop] :
                 upright_rules(ctx),
                 min_sess_h,
                 max_sess_h,

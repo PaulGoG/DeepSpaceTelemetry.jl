@@ -64,6 +64,12 @@ cycling line styles.
 const COLOR_MARKER = :black
 
 """
+End of the run on a time axis that runs on past it: a long-dashed upright rule in the
+mission figures, apart from the solid event markers and the edges of the shaded windows.
+"""
+const COLOR_RUN_END = :black
+
+"""
 Neutral gray of population aggregates and reference guides: the all-batches delivery
 curve and the delivery-requirement rule with its label.
 """
@@ -229,15 +235,16 @@ annotation_fraction(style::PlotStyle, text) = min(
 
 End of the axis for an in-axis annotation block of relative width
 `fraction` ([`annotation_fraction`](@ref)): `:left` when one of the
-`occupied` x positions (upright rules, shaded edges) lies within `fraction`
-of the right edge and none within `fraction` of the left edge, else
-`:right`.
+`occupied` x positions (upright rules, shaded edges; those outside the axis are
+ignored) lies within `fraction` of the right edge and none within `fraction` of
+the left edge, else `:right`.
 """
 function annotation_side(occupied, x_lo::Real, x_hi::Real, fraction::Real)
     span = x_hi - x_lo
     span > 0 || return :right
-    in_right = any(x -> (x - x_lo) / span > 1 - fraction, occupied)
-    in_left = any(x -> (x - x_lo) / span < fraction, occupied)
+    inside = (x for x in occupied if x_lo <= x <= x_hi)
+    in_right = any(x -> (x - x_lo) / span > 1 - fraction, inside)
+    in_left = any(x -> (x - x_lo) / span < fraction, inside)
     return in_right && !in_left ? :left : :right
 end
 
