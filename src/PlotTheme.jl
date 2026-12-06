@@ -133,7 +133,7 @@ const FIGURE_PADDING_RIGHT = 45
 
 """
 Estimated share of the figure width left to a stacked panel's axis by the y-axis
-decorations of both sides and the padding; used only by [`annotation_fraction`](@ref).
+decorations of both sides and the padding; used only by [`annotation_width`](@ref).
 """
 const AXIS_WIDTH_SHARE = 0.84
 
@@ -233,7 +233,7 @@ annotation_width(style::PlotStyle, text) =
 
 The width of the single-line annotation `text` ([`annotation_width`](@ref))
 as the share of the axis a block to be placed asks for, capped at 0.45:
-beyond that neither end of the axis is free. Used by
+beyond that neither end of the axis is free. The `fraction` argument of
 [`annotation_anchor`](@ref).
 """
 annotation_fraction(style::PlotStyle, text) = min(0.45, annotation_width(style, text))
