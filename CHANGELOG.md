@@ -25,24 +25,27 @@ apart.
   supervisor's record once its mission phase has ended, and is empty when a
   settlement places it. A consumer tests the presence of a sentinel, as
   before.
-- `Supervisor.complete_run` takes `idle_sec`, the time without a write
-  after which a stranded directory counts as abandoned (60 s by default).
+- `Supervisor.complete_run` takes `idle_sec`, the time without a write after
+  which a stranded directory counts as abandoned unless a living process of
+  this host holds it (60 s by default).
 
 ### Fixed
-- `Supervisor.complete_run` guards a live run directory by its owner as
-  well as by its last write. It took a stranded directory for abandoned
-  when no file directly in it or in `plots/` had been written for 60 s, so
-  a supervisor that wrote elsewhere for longer (`masks/`, the component
+- `Supervisor.complete_run` guards a live run directory by its owner as well
+  as by its last write. It took a stranded directory for abandoned when no
+  file directly in it or in `plots/` had been written for 60 s, so a
+  supervisor that wrote elsewhere for longer (`masks/`, the component
   directories), or that was stopped, could be settled while it ran. The
   settlement's rows then stayed in its hole feed and its tables were
   computed twice; one settled as `RUN_ABORTED` in its mission phase left
   `RUN_COMPLETE` beside that sentinel when it ended. A directory whose
   `RUN_ACTIVE` names a process alive on the same host is now refused,
-  however long it has been silent, and the last write is read anywhere
-  under the directory; a part of the tree that cannot be read stops the
-  settlement. `force = true` skips both tests. When a supervisor and a
-  settlement end together, the supervisor's terminal sentinel is the one
-  that stands.
+  however long it has been silent, and the last write is read anywhere under
+  the directory; a part of the tree that cannot be read stops the
+  settlement. The owner is known only among the processes the caller sees: a
+  supervisor in another container or on another machine of one data root is
+  guarded by the idle time alone, as before. `force = true` skips both
+  tests. When a supervisor and a settlement end together, the supervisor's
+  terminal sentinel is the one that stands.
 - A heartbeat file that cannot be removed no longer replaces the outcome of
   the mission driver with an `IOError`: it is reported with a warning and
   left, and `run_mission` and `complete_run` remove it when they end.

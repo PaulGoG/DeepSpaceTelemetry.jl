@@ -324,22 +324,22 @@ directory with `RUN_ACTIVE`. Up to 3.5.0 the heartbeat files were not
 read, and a run killed within the last 1 % of its mission was settled as
 `RUN_COMPLETE` with its heartbeat files left beside the sentinel.
 
-The script refuses a wall run whose nominal deadline has not passed.
-Without `--force` it also refuses a directory that a living process holds
-or may hold, by two tests. Since 3.6.0 `RUN_ACTIVE` names the process that
-holds the directory by the TOML keys `host` and `pid`, and a directory
-whose owner is alive on the same host is live, however long it has been
-silent. And a directory with a write anywhere under it within the last
-minute is refused (`idle_sec` of `Supervisor.complete_run`), whoever its
-owner: a process ID is evidence only among the processes the caller sees,
-so a supervisor in another container of the same host name looks gone. Up
-to 3.5.1 only the files directly in the directory and in `plots/` were
-read, so that a supervisor that wrote elsewhere for longer, or that was
-stopped, could be settled while it ran: the settlement's rows stayed in
-its hole feed, and one settled in its mission phase ended with
-`RUN_ABORTED` and `RUN_COMPLETE` side by side. The settlement holds the
-directory under its own record while it runs. `--force` skips both tests
-and belongs to a directory that no process owns: a process ID that the system has given to another process, as
+The script refuses a wall run whose nominal deadline has not passed. Without
+`--force` it also refuses a directory that a living process holds or may
+hold, by two tests. Since 3.6.0 `RUN_ACTIVE` names the process that holds
+the directory by the TOML keys `host` and `pid`, and a directory whose owner
+is alive on the same host is live, however long it has been silent. And a
+directory with a write anywhere under it within the last minute is refused
+(`idle_sec` of `Supervisor.complete_run`), whoever its owner: a process ID
+is evidence only among the processes the caller sees, so a supervisor in
+another container of the same host name looks gone. Up to 3.5.1 only the
+files directly in the directory and in `plots/` were read, so that a
+supervisor that wrote elsewhere for longer, or that was stopped, could be
+settled while it ran: the settlement's rows stayed in its hole feed, and one
+settled in its mission phase ended with `RUN_ABORTED` and `RUN_COMPLETE`
+side by side. The settlement holds the directory under its own record while
+it runs. `--force` skips both tests and belongs to a directory that no
+process owns: a process ID that the system has given to another process, as
 after the restart of a container, makes the script refuse a stranded
 directory, and `--force` settles it.
 
