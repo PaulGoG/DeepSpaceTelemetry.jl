@@ -834,8 +834,9 @@ end
         plot in block.scene.plots if
         plot isa Makie.Text && occursin("lost this session", string(plot.text[]))
     )
-    # The upright rules with a named line style (window edges, markers) at
-    # the abscissa `x`, over all panels.
+    # The window edges (upright rules with a named line style) at the
+    # abscissa `x`, over all panels; event markers carry no line style and
+    # are not counted.
     named_rules_at(fig, x) = count(
         plot ->
             plot isa Makie.VLines &&
@@ -851,6 +852,12 @@ end
         plot.align[][1] for block in fig.content if block isa Makie.Axis for
         plot in block.scene.plots if
         plot isa Makie.Text && occursin("lost (", string(plot.text[]))
+    )
+    # The relative abscissa of the loss label of a session figure.
+    lost_label_x(fig) = only(
+        Float64(first(plot[1][])[1]) for block in fig.content if block isa Makie.Axis
+        for plot in block.scene.plots if
+        plot isa Makie.Text && occursin("lost this session", string(plot.text[]))
     )
 
     # Halted at 06:20, with three things declared for after the stop: a
@@ -917,6 +924,28 @@ end
         end
     end
 
+    # The receiver down from 06:10 to 06:15 on a run halted at 06:20: the
+    # outage closed before the stop, and both of its edges stand on both
+    # panels beside the end-of-run rule.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)])
+        component_event(dir, 10, "receiver", "down")
+        component_event(dir, 15, "receiver", "restart")
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test ctx.x_end ≈ 20 / 60
+        PlotTheme.figure_scope() do
+            session = MissionFigures.session_figure(ctx, window(5, 25))
+            @test named_rules_at(session, 10 / 60) == 2
+            @test named_rules_at(session, 15 / 60) == 2
+            @test named_rules_at(session, 20 / 60) == 0
+            @test length(run_end_rules(session)) == 2
+            @test "Component outage" in legend_labels(session)
+        end
+    end
+
     # The recorder full at its capacity of 6720 batches from 06:08: the summary
     # draws the level inside its buffer axis and lists it; the session figure
     # of the same run lists the window alone.
@@ -937,6 +966,27 @@ end
             @test !has_guide(session)
             @test !("Recorder capacity" in legend_labels(session))
             @test "Recorder full" in legend_labels(session)
+        end
+    end
+
+    # The guide is drawn up to 95 % of the buffer axis, whose top is 1.3
+    # times the largest buffer: with the buffer at 5500 batches the level of
+    # 6720 lies at 94 % of the axis and is drawn; with the buffer at 5200 it
+    # lies at 99 %, on the frame, and is neither drawn nor listed.
+    for (buffer, drawn) in ((5500, true), (5200, false))
+        mktempdir() do dir
+            fixture(dir, [(0, 5), (8, buffer), (10, buffer)])
+            TelemetryCore.log_tx_event(dir, m(8), "RECORDER", "gap_start")
+            for component in ("emitter", "receiver")
+                component_event(dir, 20, component, "stop")
+            end
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope() do
+                summary = MissionFigures.summary_figure(ctx)
+                @test has_guide(summary) == drawn
+                @test ("Recorder capacity" in legend_labels(summary)) == drawn
+                @test "Recorder full" in legend_labels(summary)
+            end
         end
     end
 
@@ -1091,10 +1141,12 @@ end
         ctx, _ = context(dir)
         @test ctx.x_end ≈ 20 / 60
         PlotTheme.figure_scope() do
-            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 22))) ===
-                  :left
-            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 25))) ===
-                  :right
+            left = MissionFigures.session_figure(ctx, window(5, 22))
+            @test lost_label_side(left) === :left
+            @test lost_label_x(left) ≈ 0.015
+            right = MissionFigures.session_figure(ctx, window(5, 25))
+            @test lost_label_side(right) === :right
+            @test lost_label_x(right) ≈ 0.985
             @test lost_label_side(MissionFigures.session_figure(ctx, window(-5, 15))) ===
                   :right
             @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 24))) ===
@@ -1110,8 +1162,11 @@ end
         )
         ctx, _ = context(dir)
         PlotTheme.figure_scope() do
-            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 22))) ===
-                  :center
+            centred = MissionFigures.session_figure(ctx, window(5, 22))
+            @test lost_label_side(centred) === :center
+            # Centred on the middle of the gap between the marker (1/17 of
+            # the axis) and the end of the run (15/17).
+            @test lost_label_x(centred) ≈ 8 / 17 atol = 1e-6
         end
     end
 

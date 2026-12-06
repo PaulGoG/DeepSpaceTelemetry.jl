@@ -95,6 +95,13 @@ dash-dot-dotted) carries.
 const RUN_END_LINESTYLE = Linestyle([0.0, 8.0, 11.0])
 
 """
+Share of the buffer axis of the mission summary up to which the guide of the
+recorder capacity is drawn ([`summary_figure`](@ref)): a level above it would
+lie on the frame or beyond it.
+"""
+const CAPACITY_GUIDE_REACH = 0.95
+
+"""
     coalesce_spans(spans, min_gap::Real) -> Vector{NTuple{2,Float64}}
 
 `spans` (`(start, stop)` pairs in hours, any order) sorted by start and
@@ -389,6 +396,17 @@ function mark_run_end!(
 end
 
 """
+    run_end_inside(x_lo, x_hi, clip) -> Bool
+
+Whether the end of the record `clip` lies strictly inside the axis
+`[x_lo, x_hi]`. On this one condition [`decorate_axis!`](@ref) draws the
+end-of-run rule, [`event_legend_flags`](@ref) lists it,
+[`shade_spans!`](@ref) leaves it the closing edge of a window, and the
+figures count it among the positions that an in-axis label avoids.
+"""
+run_end_inside(x_lo::Real, x_hi::Real, clip::Real) = x_lo < clip < x_hi
+
+"""
     spans_overlap(spans, x_lo, x_hi, lo, hi) -> Bool
 
 `true` when the phase `[s[lo], s[hi]]` of any span has a part of positive
@@ -446,8 +464,10 @@ line width of `style`, pushed behind the data. A span narrower than
 center to that width so it remains a visible band ([`widened_span`](@ref)).
 Nothing is drawn beyond `clip`: a figure whose record ends inside its axis
 passes the end of the record, and the minimum width stays that of the axis.
-An edge at `clip` itself is left to the end-of-run rule that stands there
-([`mark_run_end!`](@ref)).
+An edge at `clip` itself, where `clip` lies inside the axis
+([`run_end_inside`](@ref)), is left to the end-of-run rule that
+[`decorate_axis!`](@ref) draws there; a caller that shades on its own draws
+that rule itself ([`mark_run_end!`](@ref)).
 The defaults are the component-outage styling
 ([`PlotTheme.COLOR_OUTAGE`](@ref), dotted edges); the generation-gap,
 recorder-full, and low-latency washes pass their own.
@@ -466,7 +486,7 @@ function shade_spans!(
     x_stop = min(x_hi, clip)
     # Where the end-of-run rule stands (`decorate_axis!`), it is the closing
     # edge of the windows that end with the record.
-    run_end_rule = x_lo < clip < x_hi
+    run_end_rule = run_end_inside(x_lo, x_hi, clip)
     for span in spans
         o0, o1 = widened_span(span, x_lo, x_hi)
         o0c, o1c = max(o0, x_lo), min(o1, x_stop)
@@ -507,7 +527,9 @@ Scheduled generation gaps (onboard-family color, dash-dot edges) and
 recorder overflows (loss color, dash-dot edges) behind the data of `ax`,
 edge lines at the guide line width of `style`. Recorder overflows closer
 than [`SPAN_COALESCE_FRACTION`](@ref) of the plotted range are drawn as one
-band ([`drawn_recorder_spans`](@ref)).
+band ([`drawn_recorder_spans`](@ref)). The windows are clipped at `clip` as
+[`shade_spans!`](@ref) clips them, the closing edge at the end of the record
+included.
 """
 function shade_generation_gaps!(
     ax,
@@ -548,7 +570,8 @@ end
 Low-latency periods behind the data of `ax`: a low-alpha wash in the
 capacity color with dash-dot-dot edges of the same hue. A period is a
 contact at a fraction of peak capacity, so the wash sits under the capacity
-curve.
+curve. The windows are clipped at `clip` as [`shade_spans!`](@ref) clips them,
+the closing edge at the end of the record included.
 """
 function shade_low_latency!(
     ax,
@@ -658,7 +681,7 @@ function decorate_axis!(
     shade_generation_gaps!(ax, x_lo, x_hi, ctx; style, clip)
     low_latency && shade_low_latency!(ax, x_lo, x_hi, ctx; style, clip)
     mark_events!(ax, x_lo, x_stop, ctx.marker_times; style)
-    x_lo < clip < x_hi && mark_run_end!(ax, clip; style)
+    run_end_inside(x_lo, x_hi, clip) && mark_run_end!(ax, clip; style)
     return ax
 end
 
@@ -691,7 +714,7 @@ function event_legend_flags(
         recorder = spans_visible(drawn_recorder_spans(ctx, x_lo, x_hi), x_lo, x_hi; clip),
         low_latency = low_latency && spans_visible(ctx.low_latency_spans, x_lo, x_hi; clip),
         marker = any(x -> x_lo <= x <= x_stop, ctx.marker_times),
-        run_end = x_lo < clip < x_hi,
+        run_end = run_end_inside(x_lo, x_hi, clip),
     )
 end
 
@@ -1143,7 +1166,8 @@ power-of-ten tick labels ([`PlotTheme.count_tickformat`](@ref)). The axis
 has a floor of one hour; on a shorter run the link-capacity curves and the
 event layers end at the end of the run, which a long-dashed rule marks
 ([`mark_run_end!`](@ref)), while the guide of the recorder capacity, a level
-drawn when it lies inside the buffer axis, spans the time axis. Must run
+drawn when it lies inside the buffer axis
+([`CAPACITY_GUIDE_REACH`](@ref)), spans the time axis. Must run
 inside the telemetry theme. [`plot_mission_summary`](@ref) saves it.
 """
 function summary_figure(
@@ -1173,11 +1197,13 @@ function summary_figure(
     # needs to know before it is built.
     show_nominal = maximum(abs.(capacity.nominal .- capacity.effective)) > 0.1
     # Top of the buffer axis. The guide of the recorder capacity is drawn,
-    # and listed, when it lies inside that axis: a run whose profile never
-    # shows the full recorder (the receiver lost before the overflow) has
-    # the level far above its buffer.
+    # and listed, when it lies inside that axis, clear of the frame: a run
+    # whose profile never shows the full recorder (the receiver lost before
+    # the overflow) has the level far above its buffer.
     buffer_top = max(10.0, 1.3 * maximum(df.Onboard_Buffer))
-    capacity_guide = !isnan(ctx.recorder_capacity) && ctx.recorder_capacity <= buffer_top
+    capacity_guide =
+        !isnan(ctx.recorder_capacity) &&
+        ctx.recorder_capacity <= CAPACITY_GUIDE_REACH * buffer_top
     legend_flags = (
         degraded = show_nominal,
         event_legend_flags(ctx, 0.0, max_x_h; low_latency = true, clip = ctx.x_end)...,
@@ -1338,7 +1364,7 @@ function summary_figure(
             lost_final == 0 ? "0 lost (0 %)" :
             "$lost_final lost ($(round(pct, sigdigits = 3)) %)"
         anchor, halign = PlotTheme.annotation_anchor(
-            0.0 < ctx.x_end < max_x_h ? [upright_rules(ctx); ctx.x_end] :
+            run_end_inside(0.0, max_x_h, ctx.x_end) ? [upright_rules(ctx); ctx.x_end] :
             upright_rules(ctx),
             0.0,
             max_x_h,
@@ -1584,8 +1610,8 @@ function session_figure(
         anchor, halign =
             window.low_latency ? (1 - PlotTheme.ANNOTATION_EDGE_INSET, :right) :
             PlotTheme.annotation_anchor(
-                extent.stop < extent.hi ? [upright_rules(ctx); extent.stop] :
-                upright_rules(ctx),
+                run_end_inside(min_sess_h, max_sess_h, extent.stop) ?
+                [upright_rules(ctx); extent.stop] : upright_rules(ctx),
                 min_sess_h,
                 max_sess_h,
                 PlotTheme.annotation_fraction(style, lost_text),
