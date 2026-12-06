@@ -222,6 +222,16 @@ end
     @test PlotTheme.annotation_fraction(full, "a"^500) == 0.45
     @test PlotTheme.annotation_fraction(narrow, "0 lost (0 %)") ≈
           PlotTheme.annotation_fraction(full, "0 lost (0 %)") rtol = 0.01
+    # The width of a block that is already placed carries no cap: it is
+    # proportional to the length of the text, and the share a block asks
+    # for is that width up to 0.45.
+    @test PlotTheme.annotation_width(full, "a"^20) ≈
+          2 * PlotTheme.annotation_width(full, "a"^10)
+    @test PlotTheme.annotation_width(full, "a"^500) > 1
+    @test PlotTheme.annotation_fraction(full, "0 lost (0 %)") ==
+          PlotTheme.annotation_width(full, "0 lost (0 %)")
+    @test PlotTheme.annotation_width(narrow, "0 lost (0 %)") ≈
+          PlotTheme.annotation_width(full, "0 lost (0 %)") rtol = 0.01
     # The lower panel of a stacked pair prunes the tick at its upper limit.
     pruned = PlotTheme.UpperPrunedTicks()
     @test PlotTheme.Makie.get_tickvalues(pruned, 0.0, 150.0) == [0.0, 50.0, 100.0]
@@ -1305,6 +1315,31 @@ end
             free = MissionFigures.session_figure(ctx, period(40))
             @test lost_label_side(free) === :right
             @test lost_label_x(free) ≈ 0.985
+        end
+    end
+    # A period with a long label: its note, 57 characters, takes 61 % of
+    # the axis with its inset, more than the 0.45 a block may ask for.
+    # Halted at 06:22 in a period to 06:25, the end-of-run rule stands at
+    # 85 % of the axis, and the label goes into what is left between the
+    # whole note and the rule, clear of both.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
+        for component in ("emitter", "receiver")
+            component_event(dir, 22, component, "stop")
+        end
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            style = PlotTheme.PlotStyle()
+            width(text) = PlotTheme.annotation_width(style, text)
+            note = "Low-latency period (transient candidate A), capacity 50 %"
+            long =
+                TelemetryCore.ContactWindow(m(5), m(25), 0.5, true, "transient candidate A")
+            fig = MissionFigures.session_figure(ctx, long)
+            @test length(note) == 57 && width(note) > 0.45
+            @test lost_label_side(fig) === :center
+            half = 0.5 * width("2 lost this session")
+            @test 0.015 + width(note) < lost_label_x(fig) - half
+            @test lost_label_x(fig) + half < 17 / 20
         end
     end
     # A disruption whose recovery ends at the stop, 06:20: the end-of-run

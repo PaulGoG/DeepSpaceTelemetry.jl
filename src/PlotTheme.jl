@@ -216,19 +216,27 @@ function line_advance(style::PlotStyle)
 end
 
 """
-    annotation_fraction(style::PlotStyle, text) -> Float64
+    annotation_width(style::PlotStyle, text) -> Float64
 
 Width of the single-line annotation `text` as a fraction of the axis it sits
 in, at half an em per character (the mean advance of the text face) against
-[`AXIS_WIDTH_SHARE`](@ref) of the figure width, capped at 0.45 — beyond that
-neither end of the axis is free. Independent of the scale of `style`.
-Used by [`annotation_anchor`](@ref).
+[`AXIS_WIDTH_SHARE`](@ref) of the figure width. Independent of the scale of
+`style`. The width a block that is already placed holds
+([`annotation_anchor`](@ref), `reserved_left`).
 """
-annotation_fraction(style::PlotStyle, text) = min(
-    0.45,
+annotation_width(style::PlotStyle, text) =
     0.5 * style.fontsize_annotation * length(string(text)) /
-    (AXIS_WIDTH_SHARE * style.width),
-)
+    (AXIS_WIDTH_SHARE * style.width)
+
+"""
+    annotation_fraction(style::PlotStyle, text) -> Float64
+
+The width of the single-line annotation `text` ([`annotation_width`](@ref))
+as the share of the axis a block to be placed asks for, capped at 0.45:
+beyond that neither end of the axis is free. Used by
+[`annotation_anchor`](@ref).
+"""
+annotation_fraction(style::PlotStyle, text) = min(0.45, annotation_width(style, text))
 
 """
 Relative distance between an in-axis annotation block and the axis frame at

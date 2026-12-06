@@ -1618,7 +1618,7 @@ function session_figure(
             PlotTheme.annotation_fraction(style, lost_text);
             reserved_left = window.low_latency ?
                             PlotTheme.ANNOTATION_EDGE_INSET +
-                            PlotTheme.annotation_fraction(style, period_note) : 0.0,
+                            PlotTheme.annotation_width(style, period_note) : 0.0,
         )
         text!(
             ax_s2,

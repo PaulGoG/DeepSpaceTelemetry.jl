@@ -5,6 +5,7 @@ DeepSpaceTelemetry.PlotTheme
 DeepSpaceTelemetry.PlotTheme.PlotStyle
 DeepSpaceTelemetry.PlotTheme.style_for_width
 DeepSpaceTelemetry.PlotTheme.scaled
+DeepSpaceTelemetry.PlotTheme.annotation_width
 DeepSpaceTelemetry.PlotTheme.annotation_fraction
 DeepSpaceTelemetry.PlotTheme.ANNOTATION_EDGE_INSET
 DeepSpaceTelemetry.PlotTheme.annotation_anchor
