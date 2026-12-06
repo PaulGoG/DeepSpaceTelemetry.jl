@@ -19,6 +19,7 @@ using CairoMakie:
     Linestyle,
     MarkerElement,
     PolyElement,
+    VLines,
     band!,
     cgrad,
     heatmap!,
@@ -596,15 +597,17 @@ function shade_low_latency!(
 end
 
 """
-    shade_disruptions!(ax, x_lo, x_hi, disruption_spans; style)
+    shade_disruptions!(ax, x_lo, x_hi, disruption_spans; style, run_end_rule = false)
 
 Shades every disruption event onto `ax`, clamped to the plotted range: a
 uniform wash over the blackout, fading linearly to zero alpha across the
 recovery ramp as the capacity does, and dashed same-hue lines at the guide
 line width of `style` at event start and full recovery, for an event with a
 part of positive length inside the range: one that only touches an end of it
-leaves no rule. The shading lies behind the data on every panel but above
-z = -100, where the white background of a twin axis would cover it.
+leaves no rule. With `run_end_rule` the end-of-run rule stands at `x_hi`
+([`decorate_axis!`](@ref)) and is the closing edge of a recovery that ends
+there. The shading lies behind the data on every panel but above z = -100,
+where the white background of a twin axis would cover it.
 """
 function shade_disruptions!(
     ax,
@@ -612,6 +615,7 @@ function shade_disruptions!(
     x_hi::Float64,
     disruption_spans;
     style::PlotTheme.PlotStyle = PlotTheme.PlotStyle(),
+    run_end_rule::Bool = false,
 )
     for (b0, b1, r1) in disruption_spans
         b0c, b1c = max(b0, x_lo), min(b1, x_hi)
@@ -634,9 +638,12 @@ function shade_disruptions!(
                 translate!(v, 0, 0, -99)
             end
         end
-        # No rule for an event that only touches an end of the range.
+        # No rule for an event that only touches an end of the range, and
+        # none under the end-of-run rule, which closes a recovery that ends
+        # with the record.
         max(b0, x_lo) < min(r1, x_hi) || continue
         for x_edge in (b0, r1)
+            run_end_rule && x_edge == x_hi && continue
             if x_lo <= x_edge <= x_hi
                 l = vlines!(
                     ax,
@@ -676,7 +683,14 @@ function decorate_axis!(
     clip::Float64 = x_hi,
 )
     x_stop = min(x_hi, clip)
-    shade_disruptions!(ax, x_lo, x_stop, ctx.disruption_spans; style)
+    shade_disruptions!(
+        ax,
+        x_lo,
+        x_stop,
+        ctx.disruption_spans;
+        style,
+        run_end_rule = run_end_inside(x_lo, x_hi, clip),
+    )
     shade_spans!(ax, x_lo, x_hi, ctx.outage_spans; style, clip)
     shade_generation_gaps!(ax, x_lo, x_hi, ctx; style, clip)
     low_latency && shade_low_latency!(ax, x_lo, x_hi, ctx; style, clip)
@@ -913,35 +927,17 @@ shading_patch(fill, edge, linestyle::Symbol, style::PlotTheme.PlotStyle) = [
 ]
 
 """
-    upright_rules(ctx::PlotContext) -> Vector{Float64}
+    drawn_rules(ax) -> Vector{Float64}
 
-The x positions of the upright rules that the windows and markers of `ctx`
-can leave in a figure: the boundaries of the disruption, outage,
-generation-gap, recorder-full and low-latency windows, and the event
-markers, over the whole run. A figure draws those inside its axis and up to
-the end of its record; the end-of-run rule is not in the list. In-axis
-annotations are placed against these positions
-([`PlotTheme.annotation_anchor`](@ref), which ignores those outside the
-axis) to keep the text clear of the rules.
+The x positions [h since the mission epoch] of the upright rules drawn on
+`ax`: the edges of the event windows, the event markers and the end-of-run
+rule that [`decorate_axis!`](@ref) left there. In-axis annotations are
+placed against these positions ([`PlotTheme.annotation_anchor`](@ref)), so
+that a text keeps clear of the rules of its own axis and gives way to no
+rule that the axis does not show.
 """
-function upright_rules(ctx::PlotContext)
-    xs = Float64[]
-    for s in ctx.disruption_spans
-        append!(xs, (s[1], s[3]))
-    end
-    for spans in (
-        ctx.outage_spans,
-        ctx.scheduled_gap_spans,
-        ctx.recorder_spans,
-        ctx.low_latency_spans,
-    )
-        for s in spans
-            append!(xs, (s[1], s[2]))
-        end
-    end
-    append!(xs, ctx.marker_times)
-    return xs
-end
+drawn_rules(ax) =
+    Float64[x for plot in ax.scene.plots if plot isa VLines for x in plot[1][]]
 
 """
 Width reserved for the y tick labels of every stacked panel at the standard layout
@@ -1357,15 +1353,14 @@ function summary_figure(
             strokewidth = 0,
         )
         # A lossless run reads "0 lost (0 %)". The text takes a free end of the
-        # axis or a gap between the upright rules.
+        # axis or a gap between the upright rules drawn on it.
         lost_final = Int(lost_curve[end])
         pct = 100 * lost_final / max(1.0, Float64(df.Ground_Total[end]) + lost_final)
         lost_text =
             lost_final == 0 ? "0 lost (0 %)" :
             "$lost_final lost ($(round(pct, sigdigits = 3)) %)"
         anchor, halign = PlotTheme.annotation_anchor(
-            run_end_inside(0.0, max_x_h, ctx.x_end) ? [upright_rules(ctx); ctx.x_end] :
-            upright_rules(ctx),
+            drawn_rules(ax3),
             0.0,
             max_x_h,
             PlotTheme.annotation_fraction(style, lost_text),
@@ -1604,14 +1599,14 @@ function session_figure(
             strokewidth = 0,
         )
         # The label takes a free end of the axis or a gap between the upright
-        # rules, the end-of-run rule among them. In a low-latency window the
-        # left end holds the note, and the label keeps the right end.
+        # rules drawn on it, the end-of-run rule among them. In a low-latency
+        # window the left end holds the note, and the label keeps the right
+        # end.
         lost_text = "$n_lost_sess lost this session"
         anchor, halign =
             window.low_latency ? (1 - PlotTheme.ANNOTATION_EDGE_INSET, :right) :
             PlotTheme.annotation_anchor(
-                run_end_inside(min_sess_h, max_sess_h, extent.stop) ?
-                [upright_rules(ctx); extent.stop] : upright_rules(ctx),
+                drawn_rules(ax_s2),
                 min_sess_h,
                 max_sess_h,
                 PlotTheme.annotation_fraction(style, lost_text),

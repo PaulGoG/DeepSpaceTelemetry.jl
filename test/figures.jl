@@ -149,6 +149,13 @@ end
     @test with_guide[1][3] == ["Link capacity", "Onboard buffer", "Recorder capacity"]
     @test with_guide[3][3] == ["Recorder full", "Event marker", "End of run"]
     @test all(length(group[2]) == length(group[3]) for group in with_guide)
+    # The entry of the end of the run carries the pattern, the colour and
+    # the width of the rule it stands for.
+    run_end_entry = last(with_guide[3][2])
+    @test run_end_entry isa PlotTheme.Makie.LineElement
+    @test run_end_entry.attributes[:linestyle][] === MissionFigures.RUN_END_LINESTYLE
+    @test run_end_entry.attributes[:linecolor][] == (PlotTheme.COLOR_RUN_END, 0.7)
+    @test run_end_entry.attributes[:linewidth][] == PlotTheme.PlotStyle().linewidth_guide
 
     # The legend takes the row count at which Makie measures it inside the
     # figure width, the figure the height its fixed panels require, and both
@@ -1121,6 +1128,36 @@ end
         early = Makie.Axis(fig[3, 1])
         MissionFigures.shade_disruptions!(early, 0.0, 10.0, [(-2.0, 1.0, 1.0)])
         @test bands(early) == 1 && rules(early) ≈ [1.0]
+        # Where the end-of-run rule stands at the end of the range, it is
+        # the closing edge of a recovery that ends there: the opening edge
+        # alone is drawn. Without that rule both edges are.
+        closed = Makie.Axis(fig[4, 1])
+        MissionFigures.shade_disruptions!(
+            closed,
+            0.0,
+            10.0,
+            [(2.0, 4.0, 10.0)];
+            run_end_rule = true,
+        )
+        @test bands(closed) > 0 && rules(closed) ≈ [2.0]
+        open_end = Makie.Axis(fig[5, 1])
+        MissionFigures.shade_disruptions!(open_end, 0.0, 10.0, [(2.0, 4.0, 10.0)])
+        @test sort(rules(open_end)) ≈ [2.0, 10.0]
+        # The rules drawn on an axis, as the annotations read them: the
+        # markers inside the range and the end of the run, no level guide
+        # and no curve.
+        marked = Makie.Axis(fig[6, 1])
+        @test isempty(MissionFigures.drawn_rules(marked))
+        MissionFigures.mark_events!(marked, 0.0, 10.0, [2.0, 12.0])
+        MissionFigures.mark_run_end!(marked, 7.0)
+        Makie.hlines!(marked, [1.0])
+        Makie.lines!(marked, [0.0, 1.0], [0.0, 1.0])
+        @test MissionFigures.drawn_rules(marked) == [2.0, 7.0]
+        # The end-of-run rule in its pattern, colour and width.
+        run_end_rule = last(filter(plot -> plot isa Makie.VLines, marked.scene.plots))
+        @test run_end_rule.linestyle[] === MissionFigures.RUN_END_LINESTYLE
+        @test run_end_rule.color[] == (PlotTheme.COLOR_RUN_END, 0.7)
+        @test run_end_rule.linewidth[] == PlotTheme.PlotStyle().linewidth_guide
     end
 
     # Two batches lost at 06:15 on a run halted at 06:20, no other rule in the
@@ -1167,6 +1204,95 @@ end
             # Centred on the middle of the gap between the marker (1/17 of
             # the axis) and the end of the run (15/17).
             @test lost_label_x(centred) ≈ 8 / 17 atol = 1e-6
+        end
+    end
+
+    # The loss label gives way only to rules drawn on its axis. On a run
+    # halted at 06:12 with losses at 06:10, a marker declared for 06:22 is
+    # not drawn, and the label keeps the right end of the window to 06:25.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (8, 6), (10, 7)]; lost = Dict(10 => 2))
+        for component in ("emitter", "receiver")
+            component_event(dir, 12, component, "stop")
+        end
+        write(
+            joinpath(dir, "markers.csv"),
+            "SimTime,Label,PayloadRow\n2035-01-01T06:22:00,probe,1\n",
+        )
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.session_figure(ctx, window(5, 25))
+            @test lost_label_side(fig) === :right
+            @test lost_label_x(fig) ≈ 0.985
+        end
+    end
+    # Stopped at 06:28, after the window to 06:25, with losses at 06:15: a
+    # low-latency period from 06:21 to 06:24, which the session figure of a
+    # regular pass does not shade, and a blackout that begins at 06:25, on
+    # the frame, leave no rule in the window, and the label keeps the right
+    # end.
+    for extra in (
+        """
+        [[contacts.low_latency_periods]]
+        start = "2035-01-01T06:21:00"
+        duration_hours = 0.05
+        """,
+        """
+        [[disruption.events]]
+        start_day = $(25 / 1440)
+        duration_hours = 0.02
+        """,
+    )
+        mktempdir() do dir
+            fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2), extra = extra)
+            for component in ("emitter", "receiver")
+                component_event(dir, 28, component, "stop")
+            end
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope() do
+                fig = MissionFigures.session_figure(ctx, window(5, 25))
+                @test lost_label_side(fig) === :right
+                @test lost_label_x(fig) ≈ 0.985
+            end
+        end
+    end
+    # In a low-latency window the label keeps the right end, the left
+    # holding the note of the period: halted at 06:20 in a period to 06:22,
+    # where the end-of-run rule stands at 88 % of the axis and the label of
+    # a regular window goes to the left.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        ctx, _ = context(dir)
+        PlotTheme.figure_scope() do
+            period = TelemetryCore.ContactWindow(m(5), m(22), 0.5, true, "probe")
+            fig = MissionFigures.session_figure(ctx, period)
+            @test lost_label_side(fig) === :right
+            @test lost_label_x(fig) ≈ 0.985
+        end
+    end
+    # A disruption whose recovery ends at the stop, 06:20: the end-of-run
+    # rule is its closing edge on every panel, and its opening edge at 06:10
+    # stands on every panel.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7)]; extra = """
+                                        [[disruption.events]]
+                                        start_day = $(10 / 1440)
+                                        duration_hours = $(5 / 60)
+                                        recovery_hours = $(5 / 60)
+                                        """)
+        for component in ("emitter", "receiver")
+            component_event(dir, 20, component, "stop")
+        end
+        ctx, _ = context(dir)
+        @test only(ctx.disruption_spans)[3] == ctx.x_end
+        PlotTheme.figure_scope() do
+            fig = MissionFigures.summary_figure(ctx)
+            @test !isempty(run_end_rules(fig)) && all(≈(20 / 60), run_end_rules(fig))
+            @test named_rules_at(fig, 20 / 60) == 0
+            @test named_rules_at(fig, 10 / 60) == length(run_end_rules(fig))
         end
     end
 
