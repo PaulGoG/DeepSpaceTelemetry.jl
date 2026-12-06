@@ -1017,6 +1017,7 @@ end
             ("host = \"alpha\"\npid = 4242\n", (; host = "alpha", pid = 4242)),
             ("pid = 0\nhost = \"alpha\"\n", nothing),
             ("pid = \"12\"\nhost = \"alpha\"\n", nothing),
+            ("host = \"alpha\"\npid = true\n", nothing),
             ("host = \"alpha\"\n", nothing),
             ("][", nothing),
         )
@@ -1058,6 +1059,40 @@ end
             else
                 @info "newest_write through a linked directory: skipped, no symbolic link here."
             end
+        end
+    end
+    # Links that lead back into the tree: every directory is read once, and
+    # the walk ends. The targets are absolute paths, which Windows links as
+    # junctions. A path that is not there holds no write.
+    mktempdir() do dir
+        write(joinpath(dir, "a"), "a")
+        mkdir(joinpath(dir, "sub"))
+        write(joinpath(dir, "sub", "b"), "b")
+        newest = max(mtime(joinpath(dir, "a")), mtime(joinpath(dir, "sub", "b")))
+        linked = try
+            symlink(dir, joinpath(dir, "loop"))
+            symlink(dir, joinpath(dir, "again"))
+            symlink(dir, joinpath(dir, "sub", "up"))
+            true
+        catch e
+            e isa Base.IOError || rethrow()
+            false
+        end
+        if linked
+            @test Supervisor.newest_write(dir) == newest
+        else
+            @info "newest_write over links back into the tree: skipped, no symbolic link here."
+        end
+        @test Supervisor.newest_write(joinpath(dir, "absent")) == 0.0
+    end
+    # A link to itself and a link to a missing target resolve to nothing and
+    # hold no write.
+    if !Sys.iswindows()
+        mktempdir() do dir
+            write(joinpath(dir, "a"), "a")
+            symlink("me", joinpath(dir, "me"))
+            symlink("nowhere", joinpath(dir, "dangling"))
+            @test Supervisor.newest_write(dir) == mtime(joinpath(dir, "a"))
         end
     end
 
@@ -1161,16 +1196,52 @@ end
         @test_throws ArgumentError complete(; force = true)
         @test read(sentinel, String) == Supervisor.owner_record()
         write(snapshot, saved)
+        # A wall deadline that has not passed: the run may be live, and the
+        # settlement is refused, with force as without.
+        anchor_path = joinpath(run_dir, "clock_anchor.toml")
+        saved_anchor = read(anchor_path, String)
+        write(anchor_path, saved_anchor * "deadline_wall = \"$(now() + Hour(1))\"\n")
+        write(sentinel, "")
+        for force in (false, true)
+            message = refused(; force = force, idle_sec = 0.0)
+            @test message !== nothing && occursin("has not passed", message)
+            @test unsettled()
+        end
+        write(anchor_path, saved_anchor)
+        # A profile that cannot be read is found before the directory is
+        # taken: the sentinel stays as it was found. (Where the permission
+        # bits bind: not on Windows, not for the superuser.)
+        if removal_blocked()
+            profile = joinpath(run_dir, "mission_profile.csv")
+            write(sentinel, "")
+            try
+                chmod(profile, 0o000)
+                @test_throws SystemError complete(; idle_sec = 0.0)
+                @test read(sentinel, String) == ""
+                @test unsettled()
+            finally
+                chmod(profile, 0o644)
+            end
+        end
         # An owner of this host that is gone, and no wait asked: the
         # settlement runs without force and holds the directory under its own
-        # record while it works.
+        # record while it works. A link that leads back into the directory
+        # does not stop the scan of its tree.
         write(sentinel, "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n")
+        looped = try
+            symlink(run_dir, joinpath(run_dir, "loop"))
+            true
+        catch e
+            e isa Base.IOError || rethrow()
+            false
+        end
         probe = FileProbeLogger(sentinel)
         @test complete(; idle_sec = 0.0, logger = probe) == run_dir
         @test probe.seen[] == Supervisor.owner_record()
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
         @test !isfile(sentinel)
+        looped && rm(joinpath(run_dir, "loop"))
         # The idle rule without an owner: every file directly in the
         # directory is older than the limit.
         rm(joinpath(run_dir, "RUN_COMPLETE"))

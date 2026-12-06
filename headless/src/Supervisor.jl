@@ -957,8 +957,8 @@ owner_record() = sprint(
 
 The owner recorded in `<run_dir>/RUN_ACTIVE` as `(; host, pid)`
 ([`owner_record`](@ref)). `nothing` when the sentinel is absent, empty or
-not of that form: a run of a release before 3.6.0, or a sentinel placed by
-hand.
+not of that form (`host` a string, `pid` a positive integer, a Boolean not
+being one): a run of a release before 3.6.0, or a sentinel placed by hand.
 """
 function run_owner(run_dir::String)
     path = joinpath(run_dir, "RUN_ACTIVE")
@@ -967,7 +967,8 @@ function run_owner(run_dir::String)
     record isa AbstractDict || return nothing
     host = get(record, "host", nothing)
     pid = get(record, "pid", nothing)
-    (host isa AbstractString && pid isa Integer && pid > 0) || return nothing
+    (host isa AbstractString && pid isa Integer && !(pid isa Bool) && pid > 0) ||
+        return nothing
     return (; host = String(host), pid = Int(pid))
 end
 
@@ -991,21 +992,47 @@ file anywhere under `run_dir`; `0.0` for a tree without files. The
 components write below the run directory (`onboard/`, `link/`, `ground/`,
 `lost/`), the post-processing into `masks/` and `plots/`, so the whole tree
 is read. A subdirectory that is a symbolic link is followed, so that
-figures written through a linked `plots/` count as writes of the run. A
-directory that disappears during the walk is skipped; a directory that
-cannot be read ends it with the error of the system (`Base.IOError`), so
-that an unreadable tree is not taken for a silent one.
+figures written through a linked `plots/` count as writes of the run; a
+link that leads out of the tree is followed like any other. Every
+directory is read once, by its resolved path, so a link that leads back
+into the tree adds nothing to the walk. A directory that disappears during
+the walk is skipped, and a link that resolves to nothing (to itself, to a
+missing target) holds no write; a directory that cannot be read ends the
+walk with the error of the system (`Base.IOError`), so that an unreadable
+tree is not taken for a silent one.
 """
 function newest_write(run_dir::String)
-    # A directory that vanished during the walk is skipped. Any other error
-    # ends the walk: a part of the tree that cannot be read is not silent.
-    skip_vanished(e) = e isa Base.IOError && e.code == Base.UV_ENOENT ? nothing : throw(e)
     newest = 0.0
-    for (dir, _, files) in
-        walkdir(run_dir; follow_symlinks = true, onerror = skip_vanished),
-        name in files
-
-        newest = max(newest, mtime(joinpath(dir, name)))
+    visited = Set{String}()
+    pending = String[run_dir]
+    while !isempty(pending)
+        dir = pop!(pending)
+        entries = try
+            resolved = realpath(dir)
+            resolved in visited && continue
+            push!(visited, resolved)
+            readdir(dir; join = true)
+        catch e
+            # A directory that vanished during the walk is skipped. Any other
+            # error ends the walk: a part of the tree that cannot be read is
+            # not silent.
+            (e isa Base.IOError && e.code == Base.UV_ENOENT) || rethrow()
+            continue
+        end
+        for entry in entries
+            status = try
+                stat(entry)
+            catch e
+                # A link that resolves to nothing holds no write.
+                (e isa Base.IOError && e.code == Base.UV_ELOOP) || rethrow()
+                continue
+            end
+            if isdir(status)
+                push!(pending, entry)
+            else
+                newest = max(newest, mtime(status))
+            end
+        end
     end
     return newest
 end
@@ -1178,12 +1205,13 @@ evidence only among the processes the caller sees: a supervisor in another
 container of the same host name looks gone. `force` skips both tests and is
 the caller's statement that no process owns the directory: a settlement of
 a run that is alive adds its rows to the hole feed of that run. The
-snapshot of the run is read before anything is judged or written, so a
-directory whose snapshot cannot be read stays as it was found. The
-settlement holds the directory under its own owner record, written
-directly after the guards, and leaves its sentinels through
-[`finish_settlement!`](@ref); two settlements started within the time the
-guards take are not kept apart. Returns the run directory.
+snapshot of the run is read before anything is judged or written, and the
+end of the mission phase is judged before anything is written, so a
+directory whose snapshot or record cannot be read stays as it was found.
+The settlement then holds the directory under its own owner record and
+leaves its sentinels through [`finish_settlement!`](@ref); two settlements
+started within the time the guards take are not kept apart. Returns the
+run directory.
 """
 function complete_run(
     run_id::AbstractString;
@@ -1247,17 +1275,19 @@ function complete_run(
             ),
         )
     end
-    # The directory is this process's from here on: the record directly after
-    # the guards, so that a second settlement finds a living owner.
-    write(sentinel("RUN_ACTIVE"), owner_record())
-    # A heartbeat file left behind: the driver never returned, so the mission
-    # phase did not end, whatever the profile or an empty marker says. A
-    # marker with content is the supervisor's own record that its driver had
-    # returned: a heartbeat file beside it is one that could not be removed.
+    # The mission phase is judged before anything is written: a record that
+    # cannot be read leaves the directory as it was found. A heartbeat file
+    # left behind: the driver never returned, so the mission phase did not
+    # end, whatever the profile or an empty marker says. A marker with
+    # content is the supervisor's own record that its driver had returned: a
+    # heartbeat file beside it is one that could not be removed.
     marker = sentinel("RUN_POSTPROCESSING")
     returned = isfile(marker) && filesize(marker) > 0
     driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
     ended = !driver_killed && (isfile(marker) || mission_ended(run_dir, anchor))
+    # The directory is this process's from here on, so that a second
+    # settlement finds a living owner.
+    write(sentinel("RUN_ACTIVE"), owner_record())
     if ended
         touch(marker)
     else
