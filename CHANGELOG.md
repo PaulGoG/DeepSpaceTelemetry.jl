@@ -6,6 +6,8 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-06
+
 On the tick-clock runs of the twelve shipped scenarios four products differ
 from those of 3.5.1, all of them session figures: day 0 and day 1 of
 `drop_policy` (the loss label moves to the right end of the axis) and day 27
@@ -1727,7 +1729,8 @@ scenario library; `CITATION.cff` and `CONTRIBUTING.md`; static QA (Aqua,
 ExplicitImports, JET) in the test suite. The package, module, and
 repository were renamed to DeepSpaceTelemetry on 2026-08-02.
 
-[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.1...HEAD
+[Unreleased]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.6.0...HEAD
+[3.6.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.1...v3.6.0
 [3.5.1]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.5.0...v3.5.1
 [3.5.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.4.0...v3.5.0
 [3.4.0]: https://github.com/PaulGoG/DeepSpaceTelemetry.jl/compare/v3.3.2...v3.4.0
