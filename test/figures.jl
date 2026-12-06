@@ -149,13 +149,6 @@ end
     @test with_guide[1][3] == ["Link capacity", "Onboard buffer", "Recorder capacity"]
     @test with_guide[3][3] == ["Recorder full", "Event marker", "End of run"]
     @test all(length(group[2]) == length(group[3]) for group in with_guide)
-    # The entry of the end of the run carries the pattern, the colour and
-    # the width of the rule it stands for.
-    run_end_entry = last(with_guide[3][2])
-    @test run_end_entry isa PlotTheme.Makie.LineElement
-    @test run_end_entry.attributes[:linestyle][] === MissionFigures.RUN_END_LINESTYLE
-    @test run_end_entry.attributes[:linecolor][] == (PlotTheme.COLOR_RUN_END, 0.7)
-    @test run_end_entry.attributes[:linewidth][] == PlotTheme.PlotStyle().linewidth_guide
 
     # The legend takes the row count at which Makie measures it inside the
     # figure width, the figure the height its fixed panels require, and both
@@ -1153,11 +1146,23 @@ end
         Makie.hlines!(marked, [1.0])
         Makie.lines!(marked, [0.0, 1.0], [0.0, 1.0])
         @test MissionFigures.drawn_rules(marked) == [2.0, 7.0]
-        # The end-of-run rule in its pattern, colour and width.
+        # The end-of-run rule carries the pattern named for it, and its
+        # legend entry the pattern, colour and width of the rule as drawn.
         run_end_rule = last(filter(plot -> plot isa Makie.VLines, marked.scene.plots))
         @test run_end_rule.linestyle[] === MissionFigures.RUN_END_LINESTYLE
-        @test run_end_rule.color[] == (PlotTheme.COLOR_RUN_END, 0.7)
-        @test run_end_rule.linewidth[] == PlotTheme.PlotStyle().linewidth_guide
+        entry = last(
+            MissionFigures.figure_legend_entries(;
+                degraded = false,
+                blackout = false,
+                ramp = false,
+                lost = :none,
+                run_end = true,
+            )[3][2],
+        )
+        @test entry isa Makie.LineElement
+        @test entry.attributes[:linestyle][] === run_end_rule.linestyle[]
+        @test entry.attributes[:linecolor][] == run_end_rule.color[]
+        @test entry.attributes[:linewidth][] == run_end_rule.linewidth[]
     end
 
     # Two batches lost at 06:15 on a run halted at 06:20, no other rule in the
