@@ -19,21 +19,24 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
-## From 3.5.1 to 3.5.2
+## From 3.5 to 3.6
 
 The configuration schema, the arguments of the scripts and the tables of a
-run are unchanged. `RUN_ACTIVE` and `RUN_POSTPROCESSING` are no longer
-empty: they hold the host name and the process ID of the supervisor.
-On the tick-clock runs of the twelve shipped scenarios four products differ
-from those of 3.5.1, all of them session figures: day 0 and day 1 of
+run are unchanged. Two sentinels gain content: `RUN_ACTIVE` names the
+process that holds the directory, and `RUN_POSTPROCESSING` carries the
+supervisor's record once its mission phase has ended; a consumer that tests
+their presence is not affected. `Supervisor.complete_run` takes a new
+keyword, `idle_sec`, and the mission figures a new element, the end-of-run
+rule. On the tick-clock runs of the twelve shipped scenarios four products
+differ from those of 3.5.1, all of them session figures: day 0 and day 1 of
 `drop_policy`, whose loss label moves to the right end of the axis, and
 day 27 and day 28 of `long_30d_seasonal`, which no longer list "Recorder
 capacity". Every other product is byte-identical, wall-clock and provenance
 entries apart.
 
-| 3.5.1 | 3.5.2 |
+| 3.5.1 | 3.6.0 |
 |---|---|
-| `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs and ends with `RUN_ABORTED` and `RUN_COMPLETE` side by side | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused; without an owner the last write anywhere under the directory is read; `--force` overrides both tests; one terminal sentinel at the end |
+| `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused, and one whose owner there is gone is settled at once; without such an owner the last write anywhere under the directory is read; `--force` skips both tests |
 | a heartbeat file that cannot be removed ends the mission driver with an `IOError`, and the run as `RUN_ABORTED` | the file is reported and left; the run ends as it would have without it |
 | a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place |
 | a contact-schedule CSV with a quoted or padded header, or with a byte-order mark, is refused | read |
@@ -42,8 +45,12 @@ entries apart.
 | the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission | it takes a free end of the axis or a gap between the rules inside the window |
 
 A directory that 3.5.1 left with both terminal sentinels belongs to a run
-that completed after a second process had settled it. `RUN_COMPLETE` is the
-later of the two; removing `RUN_ABORTED` by hand restores the directory.
+that a second process settled while it was alive. Its products are those of
+two passes: the hole feed holds the rows of the settlement, among them
+holes that the completed run did not have, the delivery table was computed
+from that feed, and tables of the settlement remain under names ending in
+`#1`. Such a run is repeated; on the tick clock the scenario, the seed and
+the commit reproduce it.
 
 ## From 3.5.0 to 3.5.1
 
@@ -66,6 +73,12 @@ an earlier release is of no consequence. The owner of a misjudged directory
 settles it again by replacing `RUN_COMPLETE` with an empty `RUN_ACTIVE` and
 running `complete_run.jl <RUN_ID> --force`, the new sentinel being a write
 of the last minute.
+
+This holds for a directory written up to 3.5.1 (`package_version` under
+`[provenance.platform]` of its `config_snapshot.toml`). From 3.6.0 on a
+heartbeat file can also stand beside `RUN_COMPLETE` because its removal
+failed, which the `supervisor.log` of the run reports with a warning: such
+a run is complete and stays as it is.
 
 ## From 3.4 to 3.5
 

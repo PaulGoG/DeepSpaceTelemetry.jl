@@ -20,32 +20,38 @@ apart.
   summary of a run shorter than the one-hour floor of its axis. A window
   that the end of the run closes has that rule as its closing edge.
 - `RUN_ACTIVE` holds the host name and the process ID of the process that
-  holds the run directory, as the TOML keys `host` and `pid`, and
-  `RUN_POSTPROCESSING` the same record of the supervisor whose mission
-  phase has ended. A consumer tests the presence of a sentinel, as before.
+  holds the run directory, the supervisor or a settlement while it runs, as
+  the TOML keys `host` and `pid`. `RUN_POSTPROCESSING` holds the
+  supervisor's record once its mission phase has ended, and is empty when a
+  settlement places it. A consumer tests the presence of a sentinel, as
+  before.
 - `Supervisor.complete_run` takes `idle_sec`, the time without a write
-  after which a directory with no known owner counts as abandoned (60 s by
-  default).
+  after which a directory that names no owner on this host counts as
+  abandoned (60 s by default).
 
 ### Fixed
 - `Supervisor.complete_run` no longer settles a run directory that a living
   process holds. It took a stranded directory for abandoned when no file
-  directly in it or in `plots/` had been written for 60 s; a supervisor
+  directly in it or in `plots/` had been written for 60 s, so a supervisor
   that wrote elsewhere for longer (`masks/`, the component directories), or
-  that was stopped, was settled while it ran, since 3.5.1 as
-  `RUN_ABORTED`, and its own end then left `RUN_COMPLETE` beside that
-  sentinel. A directory whose `RUN_ACTIVE` names a process alive on the
-  same host is now refused; where the sentinel names no owner (a run of an
-  earlier release) or one on another host, the last write anywhere under
-  the directory is read, and a part of the tree that cannot be read stops
-  the settlement. `force = true` overrides both tests. When a supervisor
-  and a forced settlement end together, the supervisor's terminal sentinel
-  is the one that stands.
+  that was stopped, could be settled while it ran. The settlement's rows
+  then stayed in its hole feed and its tables were computed twice; one
+  caught in its mission phase was settled as `RUN_ABORTED` since 3.5.1 and
+  left `RUN_COMPLETE` beside that sentinel when it ended. A directory whose
+  `RUN_ACTIVE` names a process alive on the same host is now refused, and
+  one whose owner there is gone is settled without the wait. Where the
+  sentinel names no owner (a run of an earlier release) or one on another
+  host, the last write anywhere under the directory is read, and a part of
+  the tree that cannot be read stops the settlement. `force = true` skips
+  both tests. When a supervisor and a settlement end together, the
+  supervisor's terminal sentinel is the one that stands.
 - A heartbeat file that cannot be removed no longer replaces the outcome of
   the mission driver with an `IOError`: it is reported with a warning and
   left, and `run_mission` and `complete_run` remove it when they end.
   Beside a `RUN_POSTPROCESSING` that carries the supervisor's record such a
-  file is not read as the mark of a killed driver.
+  file is not read as the mark of a killed driver. A heartbeat file can
+  therefore stand beside `RUN_COMPLETE` in a directory of this release; the
+  log of the supervisor names it.
 - `complete_run` reads the metrics profile up to its last newline when it
   judges the end of the mission phase. In a directory without heartbeat
   files a partial last line made it settle a run at its horizon as
@@ -65,7 +71,8 @@ apart.
 - Session figures with a recorder-full band listed "Recorder capacity", a
   guide only the mission summary draws, and the summary listed it also when
   the level lay outside its buffer axis. The entry stands where the guide
-  is visible.
+  is visible: in the summary, with the level inside the buffer axis and
+  clear of its frame.
 - A disruption that begins exactly at the end of the plotted range, or
   whose recovery ends exactly at its start, no longer leaves a dashed rule
   on the frame.
@@ -73,7 +80,9 @@ apart.
   rule of a later day of the mission lay beyond the window, and could lie
   on a rule at the right end. It is placed as the loss label of the summary
   is: at a free end of the axis or between the rules inside the window, the
-  end-of-run rule among them.
+  end-of-run rule among them, and at the right end where neither holds it.
+  In a low-latency window it keeps the right end, the note of the period
+  holding the left.
 
 ## [3.5.1] - 2026-12-05
 

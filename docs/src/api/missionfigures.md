@@ -23,6 +23,7 @@ DeepSpaceTelemetry.MissionFigures.component_outage_spans
 DeepSpaceTelemetry.MissionFigures.SPAN_COALESCE_FRACTION
 DeepSpaceTelemetry.MissionFigures.SPAN_MIN_VISIBLE_FRACTION
 DeepSpaceTelemetry.MissionFigures.RUN_END_LINESTYLE
+DeepSpaceTelemetry.MissionFigures.CAPACITY_GUIDE_REACH
 DeepSpaceTelemetry.MissionFigures.coalesce_spans
 DeepSpaceTelemetry.MissionFigures.generation_gap_spans
 DeepSpaceTelemetry.MissionFigures.low_latency_spans
@@ -38,6 +39,7 @@ DeepSpaceTelemetry.MissionFigures.shade_generation_gaps!
 DeepSpaceTelemetry.MissionFigures.shade_low_latency!
 DeepSpaceTelemetry.MissionFigures.mark_events!
 DeepSpaceTelemetry.MissionFigures.mark_run_end!
+DeepSpaceTelemetry.MissionFigures.run_end_inside
 DeepSpaceTelemetry.MissionFigures.decorate_axis!
 DeepSpaceTelemetry.MissionFigures.event_legend_flags
 DeepSpaceTelemetry.MissionFigures.figure_legend_entries

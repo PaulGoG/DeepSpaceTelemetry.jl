@@ -99,10 +99,10 @@ only when post-processing or an export is run on the directory again.
 | `masks/` | post-processing | Read/copy. Batch-state timeline, batch epochs, and the gap table. |
 | `config_snapshot.toml` | pipeline (at startup) | Read. Exact run parameters and the `[provenance]` section ([Snapshot provenance](@ref)). |
 | `manifest_snapshot.toml` | pipeline (at startup) | Read. The manifest of the environment the run was resolved on, with the version of every dependency; with the source identity of `config_snapshot.toml` it fixes the code state ([Source identity](@ref)). |
-| `RUN_ACTIVE` / `RUN_POSTPROCESSING` / `RUN_COMPLETE` / `RUN_ABORTED` | pipeline | Read. Lifecycle sentinels (see below). Since 3.5.2 `RUN_ACTIVE` holds two TOML keys, `host` and `pid`, naming the process that holds the directory, and `RUN_POSTPROCESSING` the same record of the supervisor whose mission phase has ended; a consumer tests their presence. |
+| `RUN_ACTIVE` / `RUN_POSTPROCESSING` / `RUN_COMPLETE` / `RUN_ABORTED` | pipeline | Read. Lifecycle sentinels (see below). Since 3.6.0 `RUN_ACTIVE` holds two TOML keys, `host` and `pid`, naming the process that holds the directory (the supervisor, or a settlement while it runs), and `RUN_POSTPROCESSING` the supervisor's record once its mission phase has ended (empty when a settlement placed it); a consumer tests their presence. |
 | `clock_anchor.toml` | pipeline (at mission start) | Read. Persisted mission-clock anchor: `mode`, `wall_epoch`, `start_sim_time`, the mission end `horizon_sim`, and, for a wall-mode run, `speed_up` and the nominal wall deadline `deadline_wall` (anchors of wall runs before 2.8.0 carry no `horizon_sim`). |
 | `component_events.csv` | supervisor (single writer) | Tail/read. Component lifecycle record, columns `SimTime, Component, Event`, with `Component` either `emitter` or `receiver` and `Event` `down`, `restart` or, since 3.4.0, `stop` (runs before 2.8.0 may also hold `stalled` and `recovered`). When the mission clock stops before its horizon (a `HALT`, or the stop the `abort` policy raises), every component that was not down gets a `stop` row at the clock's final instant: the `stop` rows give the end of a stopped run. A run that reaches its horizon has none, and a process killed from outside leaves none. |
-| `emitter_alive` / `receiver_alive` | the driver (heartbeats, both modes) | Read mtime. Liveness of the mission driver, not of either component: the driver touches both files together, at most once per second, from the start of the mission phase, and deletes them when it ends (since 3.5.1 also when an exception ends it); one that it cannot delete is reported in the log and left. Both are absent before the mission phase (setup, pre-population) and after it, except in a directory that a release before 3.5.1 settled after its driver had been killed or ended by an exception; a stale mtime while `RUN_ACTIVE` stands without `RUN_POSTPROCESSING` means the driver is stalled or its process was killed, and `complete_run` settles a directory left that way as `RUN_ABORTED` ([Availability Window & Lifecycle Sentinels](@ref)). A component outage is read from `component_events.csv`. |
+| `emitter_alive` / `receiver_alive` | the driver (heartbeats, both modes) | Read mtime. Liveness of the mission driver, not of either component: the driver touches both files together, at most once per second, from the start of the mission phase, and deletes them when it ends (since 3.5.1 also when an exception ends it); one that it cannot delete is reported in the log and left. Both are absent before the mission phase (setup, pre-population) and after it, except in a directory that a release before 3.5.1 settled after its driver had been killed or ended by an exception, and, since 3.6.0, where a removal failed (the log of the supervisor reports it); a stale mtime while `RUN_ACTIVE` stands without `RUN_POSTPROCESSING` means the driver is stalled or its process was killed, and `complete_run` settles a directory left that way as `RUN_ABORTED` ([Availability Window & Lifecycle Sentinels](@ref)). A component outage is read from `component_events.csv`. |
 | `markers.csv` | pipeline (at mission start) | Read. Event markers of the run, columns `SimTime, Label, PayloadRow` (`PayloadRow`: the payload row of the instant): the instants at which the alert-latency metric is evaluated (`alert_latency_markers.csv`). Absent when the scenario declares no markers. |
 | `label_spans.csv` | pipeline (at mission start; post-processing regenerates it only when absent) | Read. Every labeled interval of the scenario on the payload grid, columns `Class, Type, Label, RowFirst, RowLast, ContentStart, ContentEnd`, rows as in `masks/gaps.csv`. `Class` is `label` (a `[[labels]]` span a payload exporter declares in payload rows), `blackout` or `recovery` (the phases of a link disruption, `Type` the event type), `generation_gap` (a scheduled generation gap as configured, `Type` the event type; the realized gap of the gap table opens at the first segment of the batch in progress, up to one batch span earlier, and closes on the segment grid), `contact` (`Type = pass`), `low_latency` (`Type = triggered` for a marker's period, `scheduled` otherwise), or `initial_downtime`. |
 | `descriptor.toml` | post-processing (last) | Read/copy. The run's identity for a downstream collection: `schema` (`"deepspacetelemetry-run/2"` since 3.0, `/1` before), `run_id`, the producer's `package_version` and source identity (the fields of Source identity), `config_sha256`, the clock `mode`, `mission_days`, `start_sim_time`, `payload_origin`, `rng_seed`, the payload geometry (`sample_rate`, `segment_duration_sec`, `batch_size`, `points_per_batch`), `payload_columns`, the external record's `external_data_sha256` and `external_data_rows`, `written_at`, and under `[products]` the `bytes` and `sha256` of every table present; `RunAdapter.run_descriptor` returns it. Written as `descriptor.toml.partial` and renamed into place (since 3.2.0), so a reader finds the whole file or none. |
@@ -310,7 +310,7 @@ the process died before the horizon and the record is truncated. Since
 3.5.1 a heartbeat file left in the directory decides first: the driver
 deletes both when it ends, so one that remains belongs to a process killed
 inside the mission phase, and the run is settled as `RUN_ABORTED` whatever
-its profile holds. One case is set apart since 3.5.2: a
+its profile holds. One case is set apart since 3.6.0: a
 `RUN_POSTPROCESSING` that carries the supervisor's record says that the
 driver had returned, and a heartbeat file beside it is one whose removal
 failed. Without a heartbeat file the mission phase counts as
@@ -325,20 +325,23 @@ read, and a run killed within the last 1 % of its mission was settled as
 `RUN_COMPLETE` with its heartbeat files left beside the sentinel.
 
 The script refuses a wall run whose nominal deadline has not passed.
-Without `--force` it also refuses a directory that a living process holds.
-Since 3.5.2 `RUN_ACTIVE` names that process by the TOML keys `host` and
-`pid`, and a directory whose owner is alive on the same host is live,
-however long it has been silent. Where the sentinel names no owner, as in a
-run of an earlier release, or one on another host, the script refuses a
-directory with a write anywhere under it within the last minute
-(`idle_sec` of `Supervisor.complete_run`). Up to 3.5.1 only the files
-directly in the directory and in `plots/` were read, so that a supervisor
-that wrote elsewhere for longer, or that was stopped, could be settled
-while it ran; it then ended with `RUN_ABORTED` and `RUN_COMPLETE` side by
-side. The settlement holds the directory under its own record while it
-runs. A process ID that the system has given to another process, as after
-a restart of a container, makes the script refuse a stranded directory;
-`--force` settles it.
+Without `--force` it also refuses a directory that a living process holds
+or may hold. Since 3.6.0 `RUN_ACTIVE` names the process that holds the
+directory by the TOML keys `host` and `pid`: a directory whose owner is
+alive on the same host is live, however long it has been silent, and one
+whose owner there is gone is settled at once. Where the sentinel names no
+owner, as in a run of an earlier release, or one on another host, the
+script refuses a directory with a write anywhere under it within the last
+minute (`idle_sec` of `Supervisor.complete_run`). Up to 3.5.1 only the
+files directly in the directory and in `plots/` were read, so that a
+supervisor that wrote elsewhere for longer, or that was stopped, could be
+settled while it ran: the settlement's rows stayed in its hole feed, and
+one caught in its mission phase ended with `RUN_ABORTED` and `RUN_COMPLETE`
+side by side. The settlement holds the directory under its own record while
+it runs. `--force` skips both tests and belongs to a directory that no
+process owns: a process ID that the system has given to another process, as
+after the restart of a container, makes the script refuse a stranded
+directory, and `--force` settles it.
 
 ## Component Outages & Generation Gaps
 
