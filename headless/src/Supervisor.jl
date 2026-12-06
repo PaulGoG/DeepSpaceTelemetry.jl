@@ -919,8 +919,8 @@ end
 
 Seconds without a write anywhere under the run directory
 ([`newest_write`](@ref)) after which [`complete_run`](@ref) takes a stranded
-run for abandoned when its `RUN_ACTIVE` names no owner on this host; the
-default of its `idle_sec`.
+run for abandoned; the default of its `idle_sec`. A living owner on this
+host refuses the settlement whatever the idle time.
 """
 const STRANDED_IDLE_SEC = 60.0
 
@@ -1030,7 +1030,7 @@ or `RUN_ABORTED` when `completed` is false, written first so that a
 consumer always finds a terminal sentinel; then the other terminal sentinel,
 `RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. The
 verdict of the process that ran the mission stands alone, also when a
-forced settlement by another process wrote the other sentinel meanwhile.
+settlement by another process wrote the other sentinel meanwhile.
 """
 function finish_supervised!(run_dir::String, completed::Bool)
     sentinel(name) = joinpath(run_dir, name)
@@ -1160,20 +1160,23 @@ so that the metrology ends it at the last instant of its record
 Refuses, with an `ArgumentError`, a directory that is not stranded, a paced
 run whose nominal wall deadline (`deadline_wall`) has not passed, and,
 unless `force` is set, a directory that a living process holds or may hold.
-`RUN_ACTIVE` names the process that holds the directory
-([`owner_record`](@ref)). A directory whose owner is a process alive on
-this host is live, however long it has been silent; one whose owner on this
-host is gone is settled at once. Where the sentinel names no owner, or one
-on another host, the time of the last write anywhere under the directory
-stands in ([`newest_write`](@ref)): within `idle_sec` seconds, by default
-[`STRANDED_IDLE_SEC`](@ref), a supervisor may still be at work. `force`
-skips both tests and is the caller's statement that no process owns the
-directory: a settlement of a run that is alive adds its rows to the hole
-feed of that run. The snapshot of the run is read before anything is judged
-or written, so a directory whose snapshot cannot be read stays as it was
-found. The settlement holds the directory under its own owner record,
-written directly after the guards, and leaves its sentinels through
-[`finish_settlement!`](@ref). Returns the run directory.
+Two tests stand side by side. `RUN_ACTIVE` names the process that holds the
+directory ([`owner_record`](@ref)): a directory whose owner is a process
+alive on this host is live, however long it has been silent. And the time
+of the last write anywhere under the directory is read
+([`newest_write`](@ref)): within `idle_sec` seconds, by default
+[`STRANDED_IDLE_SEC`](@ref), a supervisor may still be at work. The second
+test applies also where the recorded owner is gone, because a process ID is
+evidence only among the processes the caller sees: a supervisor in another
+container of the same host name looks gone. `force` skips both tests and is
+the caller's statement that no process owns the directory: a settlement of
+a run that is alive adds its rows to the hole feed of that run. The
+snapshot of the run is read before anything is judged or written, so a
+directory whose snapshot cannot be read stays as it was found. The
+settlement holds the directory under its own owner record, written
+directly after the guards, and leaves its sentinels through
+[`finish_settlement!`](@ref); two settlements started within the time the
+guards take are not kept apart. Returns the run directory.
 """
 function complete_run(
     run_id::AbstractString;
@@ -1226,13 +1229,14 @@ function complete_run(
             ),
         )
     end
-    # An owner on this host has been judged: its process is gone. Where the
-    # sentinel names none, the last write under the directory stands in.
-    if !force && !local_owner
+    # The last write under the directory is asked whoever the owner: a
+    # process ID is evidence only among the processes this caller sees, and
+    # a supervisor in another container of the same host name looks gone.
+    if !force
         idle = time() - newest_write(run_dir)
         idle < idle_sec && throw(
             ArgumentError(
-                "[RUN] $run_id was written to $(round(Int, idle)) s ago and names no owner on this host: a supervisor may still be at work. Pass force = true once no process owns the directory.",
+                "[RUN] $run_id was written to $(round(Int, idle)) s ago: a supervisor may still be at work. Pass force = true once no process owns the directory.",
             ),
         )
     end

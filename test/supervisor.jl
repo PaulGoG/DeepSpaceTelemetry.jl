@@ -1102,14 +1102,18 @@ end
         finally
             kill(child)
         end
-        # Another host, no owner, no record: the sentinel names no owner on
-        # this host, so the idle rule refuses a directory written to a
-        # moment ago.
-        for text in ("host = \"$(gethostname())-elsewhere\"\npid = $(getpid())\n", "", "][")
+        # No such process on this host, another host, no owner, no record: the
+        # idle rule refuses a directory written to a moment ago, whoever its
+        # recorded owner.
+        for text in (
+            "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n",
+            "host = \"$(gethostname())-elsewhere\"\npid = $(getpid())\n",
+            "",
+            "][",
+        )
             message = refusal(text)
             @test message !== nothing &&
                   occursin("was written to", message) &&
-                  occursin("names no owner on this host", message) &&
                   !occursin("is held by", message)
             @test unsettled()
         end
@@ -1132,14 +1136,12 @@ end
         @test_throws ArgumentError complete(; force = true)
         @test read(sentinel, String) == Supervisor.owner_record()
         write(snapshot, saved)
-        # An owner of this host that no longer exists: the settlement runs
-        # without force and with the default idle limit, although the
-        # directory was written to a moment ago. It holds the directory
-        # under its own record while it works, and the record reaches its
-        # horizon with no heartbeat file left.
+        # An owner of this host that is gone, and no wait asked: the
+        # settlement runs without force and holds the directory under its own
+        # record while it works.
         write(sentinel, "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n")
         probe = FileProbeLogger(sentinel)
-        @test complete(; logger = probe) == run_dir
+        @test complete(; idle_sec = 0.0, logger = probe) == run_dir
         @test probe.seen[] == Supervisor.owner_record()
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
