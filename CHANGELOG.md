@@ -6,6 +6,75 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+On the tick-clock runs of the twelve shipped scenarios four products differ
+from those of 3.5.1, all of them session figures: day 0 and day 1 of
+`drop_policy` (the loss label moves to the right end of the axis) and day 27
+and day 28 of `long_30d_seasonal` ("Recorder capacity" leaves the legend).
+Every other product is byte-identical, wall-clock and provenance entries
+apart.
+
+### Added
+- The mission figures mark the end of a run that their axis runs on past: a
+  long-dashed rule on every panel, listed as "End of run". It appears in the
+  session figure of a run that ends inside the contact window and in the
+  summary of a run shorter than the one-hour floor of its axis. A window
+  that the end of the run closes has that rule as its closing edge.
+- `RUN_ACTIVE` holds the host name and the process ID of the process that
+  holds the run directory, as the TOML keys `host` and `pid`, and
+  `RUN_POSTPROCESSING` the same record of the supervisor whose mission
+  phase has ended. A consumer tests the presence of a sentinel, as before.
+- `Supervisor.complete_run` takes `idle_sec`, the time without a write
+  after which a directory with no known owner counts as abandoned (60 s by
+  default).
+
+### Fixed
+- `Supervisor.complete_run` no longer settles a run directory that a living
+  process holds. It took a stranded directory for abandoned when no file
+  directly in it or in `plots/` had been written for 60 s; a supervisor
+  that wrote elsewhere for longer (`masks/`, the component directories), or
+  that was stopped, was settled while it ran, since 3.5.1 as
+  `RUN_ABORTED`, and its own end then left `RUN_COMPLETE` beside that
+  sentinel. A directory whose `RUN_ACTIVE` names a process alive on the
+  same host is now refused; where the sentinel names no owner (a run of an
+  earlier release) or one on another host, the last write anywhere under
+  the directory is read, and a part of the tree that cannot be read stops
+  the settlement. `force = true` overrides both tests. When a supervisor
+  and a forced settlement end together, the supervisor's terminal sentinel
+  is the one that stands.
+- A heartbeat file that cannot be removed no longer replaces the outcome of
+  the mission driver with an `IOError`: it is reported with a warning and
+  left, and `run_mission` and `complete_run` remove it when they end.
+  Beside a `RUN_POSTPROCESSING` that carries the supervisor's record such a
+  file is not read as the mark of a killed driver.
+- `complete_run` reads the metrics profile up to its last newline when it
+  judges the end of the mission phase. In a directory without heartbeat
+  files a partial last line made it settle a run at its horizon as
+  `RUN_ABORTED`.
+- Validation accepts a `sample_rate × segment_duration_sec` that is an
+  integer at large products. The test was absolute, 10⁻⁹, below one unit
+  in the last place of a product above 2²³ samples per segment, and
+  `300000.35 × 100` was refused. The bound is 10⁻⁹ or two units in the last
+  place of the product, whichever is larger.
+- A contact-schedule CSV with a quoted header, a header padded with
+  spaces, or a byte-order mark is read. Each was refused, with a message
+  about the form of its instants or about a missing column.
+- On an ended run the adapter leaves out an unterminated last arrival row
+  with an empty `Batch`, with its warning; the row was passed on and failed
+  in `RunAdapter.arrival_events`. An empty `Batch` remains a complete field
+  in `holes.csv`.
+- Session figures with a recorder-full band listed "Recorder capacity", a
+  guide only the mission summary draws, and the summary listed it also when
+  the level lay outside its buffer axis. The entry stands where the guide
+  is visible.
+- A disruption that begins exactly at the end of the plotted range, or
+  whose recovery ends exactly at its start, no longer leaves a dashed rule
+  on the frame.
+- The label "N lost this session" took the left end of the axis when a
+  rule of a later day of the mission lay beyond the window, and could lie
+  on a rule at the right end. It is placed as the loss label of the summary
+  is: at a free end of the axis or between the rules inside the window, the
+  end-of-run rule among them.
+
 ## [3.5.1] - 2026-12-05
 
 On the tick-clock runs of the twelve shipped scenarios every product, the

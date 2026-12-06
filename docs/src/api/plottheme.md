@@ -6,7 +6,6 @@ DeepSpaceTelemetry.PlotTheme.PlotStyle
 DeepSpaceTelemetry.PlotTheme.style_for_width
 DeepSpaceTelemetry.PlotTheme.scaled
 DeepSpaceTelemetry.PlotTheme.annotation_fraction
-DeepSpaceTelemetry.PlotTheme.annotation_side
 DeepSpaceTelemetry.PlotTheme.ANNOTATION_EDGE_INSET
 DeepSpaceTelemetry.PlotTheme.annotation_anchor
 DeepSpaceTelemetry.PlotTheme.POWER_OF_TEN_THRESHOLD
@@ -31,6 +30,7 @@ DeepSpaceTelemetry.PlotTheme.COLOR_COUNTERFACTUAL
 DeepSpaceTelemetry.PlotTheme.COLOR_DISRUPTION
 DeepSpaceTelemetry.PlotTheme.COLOR_OUTAGE
 DeepSpaceTelemetry.PlotTheme.COLOR_MARKER
+DeepSpaceTelemetry.PlotTheme.COLOR_RUN_END
 DeepSpaceTelemetry.PlotTheme.COLOR_GUIDE
 DeepSpaceTelemetry.PlotTheme.COLOR_FUTURE
 DeepSpaceTelemetry.PlotTheme.FIGURE_WIDTH

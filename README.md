@@ -235,7 +235,7 @@ julia scripts/postprocessing/export_hdf5.jl [RUN_ID]
 julia scripts/postprocessing/export_publication_figures.jl [RUN_ID]
 
 # Complete a run whose supervisor was killed during post-processing:
-# recompute the products, settle RUN_ACTIVE (--force skips the recent-write test)
+# recompute the products, settle RUN_ACTIVE (--force skips the owner and recent-write tests)
 julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]
 
 # Regenerate the example series for physics.data_source = "external"

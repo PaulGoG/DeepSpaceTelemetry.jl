@@ -23,6 +23,13 @@ DeepSpaceTelemetry.Supervisor.post_process!
 DeepSpaceTelemetry.Supervisor.post_processing_plan
 DeepSpaceTelemetry.Supervisor.STRANDED_IDLE_SEC
 DeepSpaceTelemetry.Supervisor.HEARTBEAT_FILES
+DeepSpaceTelemetry.Supervisor.owner_record
+DeepSpaceTelemetry.Supervisor.run_owner
+DeepSpaceTelemetry.Supervisor.process_alive
+DeepSpaceTelemetry.Supervisor.newest_write
+DeepSpaceTelemetry.Supervisor.remove_heartbeats
+DeepSpaceTelemetry.Supervisor.finish_supervised!
+DeepSpaceTelemetry.Supervisor.finish_settlement!
 DeepSpaceTelemetry.Supervisor.mission_ended
 DeepSpaceTelemetry.Supervisor.complete_run
 DeepSpaceTelemetry.Supervisor.contact_summary

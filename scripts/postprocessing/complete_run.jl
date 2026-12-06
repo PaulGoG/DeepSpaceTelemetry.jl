@@ -4,7 +4,7 @@ using DeepSpaceTelemetry
 # Completes a run whose supervisor died during post-processing: recomputes the
 # products from the data on disk and settles RUN_ACTIVE into RUN_COMPLETE, or
 # into RUN_ABORTED when the mission itself was cut short. --force skips the
-# test for recent writes to the run directory.
+# tests for a living owner and for recent writes under the run directory.
 
 const USAGE = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
 

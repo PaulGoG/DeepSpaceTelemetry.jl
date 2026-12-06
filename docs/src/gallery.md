@@ -165,8 +165,9 @@ end of the run ([Alert-Latency Metrology](@ref)).
 
 Every contact window receives a session figure with the mission clock on the
 time axis and the counts starting at zero; on a run whose record ends
-inside a window the series end with it. This one is the low-latency period
-the marker triggered: three hours at half capacity, about nine batches per
+inside a window the series end with it, at a long-dashed rule that the
+legend lists as the end of the run. This one is the low-latency period the
+marker triggered: three hours at half capacity, about nine batches per
 hour.
 
 ## Recovery at the Seasonal Peak

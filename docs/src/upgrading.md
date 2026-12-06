@@ -19,6 +19,32 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.5.1 to 3.5.2
+
+The configuration schema, the arguments of the scripts and the tables of a
+run are unchanged. `RUN_ACTIVE` and `RUN_POSTPROCESSING` are no longer
+empty: they hold the host name and the process ID of the supervisor.
+On the tick-clock runs of the twelve shipped scenarios four products differ
+from those of 3.5.1, all of them session figures: day 0 and day 1 of
+`drop_policy`, whose loss label moves to the right end of the axis, and
+day 27 and day 28 of `long_30d_seasonal`, which no longer list "Recorder
+capacity". Every other product is byte-identical, wall-clock and provenance
+entries apart.
+
+| 3.5.1 | 3.5.2 |
+|---|---|
+| `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs and ends with `RUN_ABORTED` and `RUN_COMPLETE` side by side | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused; without an owner the last write anywhere under the directory is read; `--force` overrides both tests; one terminal sentinel at the end |
+| a heartbeat file that cannot be removed ends the mission driver with an `IOError`, and the run as `RUN_ABORTED` | the file is reported and left; the run ends as it would have without it |
+| a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place |
+| a contact-schedule CSV with a quoted or padded header, or with a byte-order mark, is refused | read |
+| "Recorder capacity" is listed in session figures with a recorder-full band, and in a summary whose buffer axis ends below the level | the entry stands where the guide is visible, in the mission summary |
+| a figure whose axis runs on past the end of the run ends its curves there without a mark | a long-dashed rule, listed as "End of run" |
+| the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission | it takes a free end of the axis or a gap between the rules inside the window |
+
+A directory that 3.5.1 left with both terminal sentinels belongs to a run
+that completed after a second process had settled it. `RUN_COMPLETE` is the
+later of the two; removing `RUN_ABORTED` by hand restores the directory.
+
 ## From 3.5.0 to 3.5.1
 
 The run-directory contract, the configuration schema and the arguments of
