@@ -994,7 +994,7 @@ components write below the run directory (`onboard/`, `link/`, `ground/`,
 is read. A subdirectory that is a symbolic link is followed, so that
 figures written through a linked `plots/` count as writes of the run; a
 link that leads out of the tree is followed like any other. Every
-directory is read once, by its resolved path, so a link that leads back
+directory is read once, at its resolved path, so a link that leads back
 into the tree adds nothing to the walk. A directory that disappears during
 the walk is skipped, and a link that resolves to nothing (to itself, to a
 missing target) holds no write; a directory that cannot be read ends the
@@ -1011,7 +1011,7 @@ function newest_write(run_dir::String)
             resolved = realpath(dir)
             resolved in visited && continue
             push!(visited, resolved)
-            readdir(dir; join = true)
+            readdir(resolved; join = true)
         catch e
             # A directory that vanished during the walk is skipped. Any other
             # error ends the walk: a part of the tree that cannot be read is
