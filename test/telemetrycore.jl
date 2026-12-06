@@ -1097,8 +1097,8 @@ end
         )
     end
     # The header and the fields of a schedule may be quoted, the header
-    # padded with spaces or preceded by a byte-order mark, and the columns
-    # in either order.
+    # padded with spaces, outside its quotes or inside them, or preceded by
+    # a byte-order mark, alone or together, and the columns in either order.
     mktempdir() do dir
         feeds = (
             "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
@@ -1108,6 +1108,8 @@ end
             "\ufeffStart,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
             "Start, DurationHours\n2035-01-01T08:00:00, 6.0\n2035-01-02T09:30:00, 4.5\n",
             "DurationHours, Start\n6.0, 2035-01-01T08:00:00\n4.5, 2035-01-02T09:30:00\n",
+            "\ufeff\"Start\", \"DurationHours\"\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
+            "\" Start \",\"DurationHours\"\n2035-01-01T08:00:00,6.0\n2035-01-02T09:30:00,4.5\n",
         )
         for (i, text) in enumerate(feeds)
             path = joinpath(dir, "quoted_$i.csv")
@@ -1234,6 +1236,18 @@ end
     @test grid_error(prevfloat(4194304.0, 2), 1.0) === nothing
     low = grid_error(prevfloat(4194304.0, 3), 1.0)
     @test low isa ArgumentError && occursin("is not an integer", low.msg)
+    # The allowance never reaches half a sample: from 2⁵⁰ samples on two
+    # units in the last place are one half, and the bound stays at a
+    # quarter. A half-integer product is refused at 2⁵⁰ and at 2⁵¹, where it
+    # is one unit from the integer; a quarter at 2⁵⁰, one unit, is accepted,
+    # and so is an integer at 2⁵².
+    for product in (2.0^50 + 0.5, 2.0^51 + 0.5)
+        @test product != round(product)
+        err = grid_error(product, 1.0)
+        @test err isa ArgumentError && occursin("is not an integer", err.msg)
+    end
+    @test grid_error(2.0^50 + 0.25, 1.0) === nothing
+    @test grid_error(2.0^52 + 1.0, 1.0) === nothing
 end
 
 @testset "Data root inside a package depot" begin
