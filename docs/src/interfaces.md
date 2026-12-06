@@ -329,9 +329,10 @@ The script refuses a wall run whose nominal deadline has not passed. Without
 hold, by two tests. Since 3.6.0 `RUN_ACTIVE` names the process that holds
 the directory by the TOML keys `host` and `pid`, and a directory whose owner
 is alive on the same host is live, however long it has been silent. And a
-directory with a write anywhere under it within the last minute is refused
-(`idle_sec` of `Supervisor.complete_run`), whoever its owner: a process ID
-is evidence only among the processes the caller sees, so a supervisor in
+directory with a write anywhere under it, linked directories included,
+within the last minute is refused (`idle_sec` of
+`Supervisor.complete_run`), whoever its owner: a process ID is evidence
+only among the processes the caller sees, so a supervisor in
 another container of the same host name looks gone. Up to 3.5.1 only the
 files directly in the directory and in `plots/` were read, so that a
 supervisor that wrote elsewhere for longer, or that was stopped, could be
@@ -468,8 +469,9 @@ run and a gap skips the identifiers of the segments it suppresses. The
 mapping is row-exact, `sample_rate × segment_duration_sec` being an
 integer: since 3.5.0 validation refuses a configuration whose product is
 not one (to 10⁻⁹, or to two units in the last place of the product from
-2²² samples per segment on). A run made before 3.5.0 with such a product
-holds rounded segments, whose rows remain consecutive and disjoint, with
+2²² samples per segment on, at most a quarter of a sample). A run made
+before 3.5.0 with such a product holds rounded segments, whose rows remain
+consecutive and disjoint, with
 `payload_row = (id − 1) · round(sample_rate × segment_duration_sec) + 1`.
 
 Batch indices stay contiguous across generation gaps while the rows do

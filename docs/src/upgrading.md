@@ -38,19 +38,21 @@ entries apart.
 |---|---|
 | `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused, however long it has been silent; the last write is read anywhere under the directory; a supervisor that the caller cannot see (another container, another machine) is guarded by the idle time alone, as before; `--force` skips both tests |
 | a heartbeat file that cannot be removed ends the mission driver with an `IOError`, and the run as `RUN_ABORTED` | the file is reported and left; the run ends as it would have without it |
-| a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place |
+| a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place, at most a quarter of a sample |
 | a contact-schedule CSV with a quoted or padded header, or with a byte-order mark, is refused | read |
 | "Recorder capacity" is listed in session figures with a recorder-full band, and in a summary whose buffer axis ends below the level | the entry stands where the guide is visible, in the mission summary |
 | a figure whose axis runs on past the end of the run ends its curves there without a mark | a long-dashed rule, listed as "End of run" |
-| the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission | it takes a free end of the axis or a gap between the rules inside the window |
+| the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission; both loss labels give way to rules that the figure does not draw | each takes a free end of its axis or a gap between the rules drawn on it |
 
 A directory that a release up to 3.5.1 left with both terminal sentinels
 belongs to a run that a second process settled while it was alive. Its
 products are those of two passes: the hole feed holds the rows of the
-settlement, among them holes that the completed run did not have, the
-delivery table was computed from that feed, and tables of the settlement
-remain under names ending in `#1`. Such a run is repeated; on the tick clock
-the scenario, the seed and the commit reproduce it.
+settlement, among them holes that the completed run did not have; a
+delivery table computed while `RUN_ABORTED` stood ends the run with its
+record, short of the horizon, and counts the batches due up to there; and
+tables of the settlement remain under names ending in `#1`. Such a run is
+repeated; on the tick clock the scenario, the seed and the commit reproduce
+it.
 
 ## From 3.5.0 to 3.5.1
 

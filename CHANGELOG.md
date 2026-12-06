@@ -18,7 +18,8 @@ apart.
   long-dashed rule on every panel, listed as "End of run". It appears in the
   session figure of a run that ends inside the contact window and in the
   summary of a run shorter than the one-hour floor of its axis. A window
-  that the end of the run closes has that rule as its closing edge.
+  that the end of the run closes has that rule as its closing edge, and so
+  has a disruption whose recovery ends at that instant.
 - `RUN_ACTIVE` holds the host name and the process ID of the process that
   holds the run directory, the supervisor or a settlement while it runs, as
   the TOML keys `host` and `pid`. `RUN_POSTPROCESSING` holds the
@@ -40,12 +41,12 @@ apart.
   `RUN_COMPLETE` beside that sentinel when it ended. A directory whose
   `RUN_ACTIVE` names a process alive on the same host is now refused,
   however long it has been silent, and the last write is read anywhere under
-  the directory; a part of the tree that cannot be read stops the
-  settlement. The owner is known only among the processes the caller sees: a
-  supervisor in another container or on another machine of one data root is
-  guarded by the idle time alone, as before. `force = true` skips both
-  tests. When a supervisor and a settlement end together, the supervisor's
-  terminal sentinel is the one that stands.
+  the directory, linked directories included; a part of the tree that cannot
+  be read stops the settlement. The owner is known only among the processes
+  the caller sees: a supervisor in another container or on another machine
+  of one data root is guarded by the idle time alone, as before.
+  `force = true` skips both tests. When a supervisor and a settlement end
+  together, the supervisor's terminal sentinel is the one that stands.
 - A heartbeat file that cannot be removed no longer replaces the outcome of
   the mission driver with an `IOError`: it is reported with a warning and
   left, and `run_mission` and `complete_run` remove it when they end.
@@ -61,7 +62,8 @@ apart.
   integer at large products. The test was absolute, 10⁻⁹, below one unit
   in the last place of a product above 2²³ samples per segment, and
   `300000.35 × 100` was refused. The bound is 10⁻⁹ or two units in the last
-  place of the product, whichever is larger.
+  place of the product, whichever is larger, and at most a quarter of a
+  sample.
 - A contact-schedule CSV with a quoted header, a header padded with
   spaces, or a byte-order mark is read. Each was refused, with a message
   about the form of its instants or about a missing column.
@@ -80,10 +82,14 @@ apart.
 - The label "N lost this session" took the left end of the axis when a
   rule of a later day of the mission lay beyond the window, and could lie
   on a rule at the right end. It is placed as the loss label of the summary
-  is: at a free end of the axis or between the rules inside the window, the
-  end-of-run rule among them, and at the right end where neither holds it.
-  In a low-latency window it keeps the right end, the note of the period
-  holding the left.
+  is: at a free end of the axis or between two rules, and at the right end
+  where neither holds it. In a low-latency window it keeps the right end,
+  the note of the period holding the left.
+- Both loss labels gave way to rules that their figure does not draw: a
+  marker or a window declared for after the end of a halted run, a
+  low-latency period in the session figure of a regular pass, a disruption
+  that only touches the frame. They are placed against the rules drawn on
+  their axis, the end-of-run rule among them.
 
 ## [3.5.1] - 2026-12-05
 
