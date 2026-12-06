@@ -26,25 +26,23 @@ apart.
   settlement places it. A consumer tests the presence of a sentinel, as
   before.
 - `Supervisor.complete_run` takes `idle_sec`, the time without a write
-  after which a directory that names no owner on this host counts as
-  abandoned (60 s by default).
+  after which a stranded directory counts as abandoned (60 s by default).
 
 ### Fixed
-- `Supervisor.complete_run` no longer settles a run directory that a living
-  process holds. It took a stranded directory for abandoned when no file
-  directly in it or in `plots/` had been written for 60 s, so a supervisor
-  that wrote elsewhere for longer (`masks/`, the component directories), or
-  that was stopped, could be settled while it ran. The settlement's rows
-  then stayed in its hole feed and its tables were computed twice; one
-  caught in its mission phase was settled as `RUN_ABORTED` since 3.5.1 and
-  left `RUN_COMPLETE` beside that sentinel when it ended. A directory whose
-  `RUN_ACTIVE` names a process alive on the same host is now refused, and
-  one whose owner there is gone is settled without the wait. Where the
-  sentinel names no owner (a run of an earlier release) or one on another
-  host, the last write anywhere under the directory is read, and a part of
-  the tree that cannot be read stops the settlement. `force = true` skips
-  both tests. When a supervisor and a settlement end together, the
-  supervisor's terminal sentinel is the one that stands.
+- `Supervisor.complete_run` guards a live run directory by its owner as
+  well as by its last write. It took a stranded directory for abandoned
+  when no file directly in it or in `plots/` had been written for 60 s, so
+  a supervisor that wrote elsewhere for longer (`masks/`, the component
+  directories), or that was stopped, could be settled while it ran. The
+  settlement's rows then stayed in its hole feed and its tables were
+  computed twice; one settled as `RUN_ABORTED` in its mission phase left
+  `RUN_COMPLETE` beside that sentinel when it ended. A directory whose
+  `RUN_ACTIVE` names a process alive on the same host is now refused,
+  however long it has been silent, and the last write is read anywhere
+  under the directory; a part of the tree that cannot be read stops the
+  settlement. `force = true` skips both tests. When a supervisor and a
+  settlement end together, the supervisor's terminal sentinel is the one
+  that stands.
 - A heartbeat file that cannot be removed no longer replaces the outcome of
   the mission driver with an `IOError`: it is reported with a warning and
   left, and `run_mission` and `complete_run` remove it when they end.

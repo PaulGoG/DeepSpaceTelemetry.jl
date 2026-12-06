@@ -36,7 +36,7 @@ entries apart.
 
 | 3.5.1 | 3.6.0 |
 |---|---|
-| `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused, and one whose owner there is gone is settled at once; without such an owner the last write anywhere under the directory is read; `--force` skips both tests |
+| `complete_run` refuses a directory with a write directly in it or in `plots/` within the last minute; a supervisor that writes elsewhere for longer, or that is stopped, is settled while it runs | a directory whose `RUN_ACTIVE` names a process alive on the same host is refused, however long it has been silent; the last write is read anywhere under the directory; `--force` skips both tests |
 | a heartbeat file that cannot be removed ends the mission driver with an `IOError`, and the run as `RUN_ABORTED` | the file is reported and left; the run ends as it would have without it |
 | a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place |
 | a contact-schedule CSV with a quoted or padded header, or with a byte-order mark, is refused | read |
@@ -44,8 +44,8 @@ entries apart.
 | a figure whose axis runs on past the end of the run ends its curves there without a mark | a long-dashed rule, listed as "End of run" |
 | the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission | it takes a free end of the axis or a gap between the rules inside the window |
 
-A directory that 3.5.1 left with both terminal sentinels belongs to a run
-that a second process settled while it was alive. Its products are those of
+A directory that a release up to 3.5.1 left with both terminal sentinels
+belongs to a run that a second process settled while it was alive. Its products are those of
 two passes: the hole feed holds the rows of the settlement, among them
 holes that the completed run did not have, the delivery table was computed
 from that feed, and tables of the settlement remain under names ending in
