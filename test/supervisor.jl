@@ -1046,8 +1046,13 @@ end
                 false
             end
             if linked
-                sleep(2.1)
+                # The file is rewritten in place after the wait: its own time
+                # moves, the time of its directory, all a walk that stops at
+                # the link would see, does not.
                 write(joinpath(elsewhere, "c"), "c")
+                sleep(2.1)
+                write(joinpath(elsewhere, "c"), "cc")
+                @test mtime(joinpath(elsewhere, "c")) > mtime(elsewhere)
                 @test Supervisor.newest_write(dir) == mtime(joinpath(elsewhere, "c"))
                 @test Supervisor.newest_write(dir) > mtime(joinpath(dir, "sub", "b"))
             else
