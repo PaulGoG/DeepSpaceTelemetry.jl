@@ -193,6 +193,30 @@ end
     @test PlotTheme.annotation_anchor([7.6], 0.0, 10.0, 0.2) == (0.985, :right)
     @test PlotTheme.annotation_anchor([-5.0, 9.5], 0.0, 10.0, 0.2) == (0.015, :left)
     @test PlotTheme.annotation_anchor([30.0], 0.0, 10.0, 0.2) == (0.985, :right)
+    # With the left 40 % of the axis held by another block, the block keeps
+    # the right end while it is free; a rule at 95 % sends it to the middle
+    # of the interval from 40 % to that rule, whatever stands under the
+    # other block; the widest interval counts, and the right end is kept
+    # where none holds the 0.23 the block needs.
+    @test PlotTheme.annotation_anchor(Float64[], 0.0, 10.0, 0.2; reserved_left = 0.4) ==
+          (0.985, :right)
+    @test PlotTheme.annotation_anchor([2.0], 0.0, 10.0, 0.2; reserved_left = 0.4) ==
+          (0.985, :right)
+    for rules in ([9.5], [1.0, 9.5])
+        position, side =
+            PlotTheme.annotation_anchor(rules, 0.0, 10.0, 0.2; reserved_left = 0.4)
+        @test side === :center && position ≈ 0.675
+    end
+    position, side =
+        PlotTheme.annotation_anchor([6.0, 9.5], 0.0, 10.0, 0.2; reserved_left = 0.4)
+    @test side === :center && position ≈ 0.775
+    @test PlotTheme.annotation_anchor(
+        [6.0, 8.0, 9.5],
+        0.0,
+        10.0,
+        0.2;
+        reserved_left = 0.4,
+    ) == (0.985, :right)
     @test PlotTheme.annotation_fraction(full, "0 lost (0 %)") <
           PlotTheme.annotation_fraction(full, "1234 lost (12.34 %)")
     @test PlotTheme.annotation_fraction(full, "a"^500) == 0.45
@@ -1261,21 +1285,26 @@ end
             end
         end
     end
-    # In a low-latency window the label keeps the right end, the left
-    # holding the note of the period: halted at 06:20 in a period to 06:22,
-    # where the end-of-run rule stands at 88 % of the axis and the label of
-    # a regular window goes to the left.
+    # In a low-latency window the note of the period holds the left end, up
+    # to 44 % of the axis for the note of this period. Halted at 06:20 in a
+    # period to 06:22, the end-of-run rule stands at 88 % of the axis, where
+    # the label would sit: the label, 0.23 of the axis with its insets, goes
+    # to the middle between the note and the rule. In a period to 06:40 the
+    # rule stands at 43 % and the label keeps the right end.
     mktempdir() do dir
-        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
+        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2), wall_seconds = 60.0)
         for component in ("emitter", "receiver")
             component_event(dir, 20, component, "stop")
         end
         ctx, _ = context(dir)
         PlotTheme.figure_scope() do
-            period = TelemetryCore.ContactWindow(m(5), m(22), 0.5, true, "probe")
-            fig = MissionFigures.session_figure(ctx, period)
-            @test lost_label_side(fig) === :right
-            @test lost_label_x(fig) ≈ 0.985
+            period(k) = TelemetryCore.ContactWindow(m(5), m(k), 0.5, true, "probe")
+            between = MissionFigures.session_figure(ctx, period(22))
+            @test lost_label_side(between) === :center
+            @test 0.55 < lost_label_x(between) < 0.77
+            free = MissionFigures.session_figure(ctx, period(40))
+            @test lost_label_side(free) === :right
+            @test lost_label_x(free) ≈ 0.985
         end
     end
     # A disruption whose recovery ends at the stop, 06:20: the end-of-run

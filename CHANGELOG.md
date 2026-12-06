@@ -83,8 +83,9 @@ apart.
   rule of a later day of the mission lay beyond the window, and could lie
   on a rule at the right end. It is placed as the loss label of the summary
   is: at a free end of the axis or between two rules, and at the right end
-  where neither holds it. In a low-latency window it keeps the right end,
-  the note of the period holding the left.
+  where neither holds it. In a low-latency window the note of the period
+  holds the left end, and the label takes the right end or a gap between
+  the note and the rules to its right.
 - Both loss labels gave way to rules that their figure does not draw: a
   marker or a window declared for after the end of a halted run, a
   low-latency period in the session figure of a regular pass, a disruption

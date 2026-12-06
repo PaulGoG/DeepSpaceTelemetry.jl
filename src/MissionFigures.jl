@@ -1579,6 +1579,14 @@ function session_figure(
         style,
     )
 
+    # The note of a low-latency period, which holds the left end of the
+    # lower panel.
+    period_note =
+        window.low_latency ?
+        "Low-latency period" *
+        (isempty(window.label) ? "" : " ($(window.label))") *
+        ", capacity $(round(Int, 100 * window.capacity)) %" : ""
+
     # Session losses get no strip, which would sit empty on loss-free days:
     # ✕ pins near the top at the loss instants and a corner count, both
     # omitted when the session lost nothing.
@@ -1600,17 +1608,18 @@ function session_figure(
         )
         # The label takes a free end of the axis or a gap between the upright
         # rules drawn on it, the end-of-run rule among them. In a low-latency
-        # window the left end holds the note, and the label keeps the right
-        # end.
+        # window the left end holds the note: the label takes the right end
+        # or a gap between the note and the rules to its right.
         lost_text = "$n_lost_sess lost this session"
-        anchor, halign =
-            window.low_latency ? (1 - PlotTheme.ANNOTATION_EDGE_INSET, :right) :
-            PlotTheme.annotation_anchor(
-                drawn_rules(ax_s2),
-                min_sess_h,
-                max_sess_h,
-                PlotTheme.annotation_fraction(style, lost_text),
-            )
+        anchor, halign = PlotTheme.annotation_anchor(
+            drawn_rules(ax_s2),
+            min_sess_h,
+            max_sess_h,
+            PlotTheme.annotation_fraction(style, lost_text);
+            reserved_left = window.low_latency ?
+                            PlotTheme.ANNOTATION_EDGE_INSET +
+                            PlotTheme.annotation_fraction(style, period_note) : 0.0,
+        )
         text!(
             ax_s2,
             anchor,
@@ -1628,9 +1637,7 @@ function session_figure(
             ax_s2,
             0.015,
             0.985,
-            text = "Low-latency period" *
-                   (isempty(window.label) ? "" : " ($(window.label))") *
-                   ", capacity $(round(Int, 100 * window.capacity)) %",
+            text = period_note,
             space = :relative,
             align = (:left, :top),
             fontsize = style.fontsize_annotation,
