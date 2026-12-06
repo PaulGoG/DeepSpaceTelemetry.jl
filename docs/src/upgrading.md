@@ -47,12 +47,12 @@ entries apart.
 A directory that a release up to 3.5.1 left with both terminal sentinels
 belongs to a run that a second process settled while it was alive. Its
 products are those of two passes: the hole feed holds the rows of the
-settlement, among them holes that the completed run did not have; a
-delivery table computed while `RUN_ABORTED` stood ends the run with its
-record, short of the horizon, and counts the batches due up to there; and
-tables of the settlement remain under names ending in `#1`. Such a run is
-repeated; on the tick clock the scenario, the seed and the commit reproduce
-it.
+settlement, among them holes that the completed run did not have;
+whatever was computed while `RUN_ABORTED` stood takes the end of the record
+for the end of the run, short of the horizon, so that the delivery table
+can count fewer batches as due; and tables of the settlement remain under
+names ending in `#1`. Such a run is repeated; on the tick clock the
+scenario, the seed and the commit reproduce it.
 
 ## From 3.5.0 to 3.5.1
 

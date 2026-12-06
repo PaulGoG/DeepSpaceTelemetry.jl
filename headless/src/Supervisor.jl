@@ -1207,11 +1207,15 @@ the caller's statement that no process owns the directory: a settlement of
 a run that is alive adds its rows to the hole feed of that run. The
 snapshot of the run is read before anything is judged or written, and the
 end of the mission phase is judged before anything is written, so a
-directory whose snapshot or record cannot be read stays as it was found.
-The settlement then holds the directory under its own owner record and
-leaves its sentinels through [`finish_settlement!`](@ref); two settlements
-started within the time the guards take are not kept apart. Returns the
-run directory.
+directory whose snapshot cannot be read, or whose profile cannot be read
+where the judgment turns on it (no heartbeat file, no `RUN_POSTPROCESSING`),
+stays as it was found. The settlement then holds the directory under its
+own owner record and leaves its sentinels through
+[`finish_settlement!`](@ref). Should it fail in between, in a directory
+that cannot be written, that record remains in `RUN_ACTIVE`: the same
+process then settles the directory with `force`, another one once this
+process has ended. Two settlements started within the time the guards take
+are not kept apart. Returns the run directory.
 """
 function complete_run(
     run_id::AbstractString;
