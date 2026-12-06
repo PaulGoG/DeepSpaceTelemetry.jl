@@ -974,10 +974,11 @@ end
 """
     process_alive(pid::Integer) -> Bool
 
-Whether a process with the ID `pid` exists on this host. Signal 0 of
-`uv_kill` tests the ID and sends nothing; a process of another user counts
-as alive. A process that has ended and that its parent has not yet reaped
-counts as alive too.
+Whether a process with the ID `pid` exists among the processes this caller
+sees: on its host and, in a container, in its process namespace. Signal 0
+of `uv_kill` tests the ID and sends nothing; a process of another user
+counts as alive. A process that has ended and that its parent has not yet
+reaped counts as alive too.
 """
 process_alive(pid::Integer) =
     0 < pid <= typemax(Cint) && ccall(:uv_kill, Cint, (Cint, Cint), pid, 0) != Base.UV_ESRCH
@@ -989,16 +990,21 @@ The modification time [s since the Unix epoch] of the most recently written
 file anywhere under `run_dir`; `0.0` for a tree without files. The
 components write below the run directory (`onboard/`, `link/`, `ground/`,
 `lost/`), the post-processing into `masks/` and `plots/`, so the whole tree
-is read. A directory that disappears during the walk is skipped; a
-directory that cannot be read ends it with the error of the system
-(`Base.IOError`), so that an unreadable tree is not taken for a silent one.
+is read. A subdirectory that is a symbolic link is followed, so that
+figures written through a linked `plots/` count as writes of the run. A
+directory that disappears during the walk is skipped; a directory that
+cannot be read ends it with the error of the system (`Base.IOError`), so
+that an unreadable tree is not taken for a silent one.
 """
 function newest_write(run_dir::String)
     # A directory that vanished during the walk is skipped. Any other error
     # ends the walk: a part of the tree that cannot be read is not silent.
     skip_vanished(e) = e isa Base.IOError && e.code == Base.UV_ENOENT ? nothing : throw(e)
     newest = 0.0
-    for (dir, _, files) in walkdir(run_dir; onerror = skip_vanished), name in files
+    for (dir, _, files) in
+        walkdir(run_dir; follow_symlinks = true, onerror = skip_vanished),
+        name in files
+
         newest = max(newest, mtime(joinpath(dir, name)))
     end
     return newest
@@ -1050,10 +1056,11 @@ mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
 `RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. A
 settlement never removes the other terminal sentinel: when that one stands,
 a supervisor ended meanwhile, which a settlement of a live run allows (a
-forced one, or one of a silent run whose owner is on another host), and the
-settlement withdraws its own. With
-[`finish_supervised!`](@ref) this leaves the supervisor's sentinel alone
-in whatever order the two finalizers interleave.
+forced one, or one of a run that was silent for the idle time and whose
+owner the caller cannot see: another host, another process namespace, a
+sentinel of an earlier release), and the settlement withdraws its own.
+With [`finish_supervised!`](@ref) this leaves the supervisor's sentinel
+alone in whatever order the two finalizers interleave.
 """
 function finish_settlement!(run_dir::String, ended::Bool)
     sentinel(name) = joinpath(run_dir, name)

@@ -1034,6 +1034,26 @@ end
         write(joinpath(dir, "sub", "b"), "b")
         @test Supervisor.newest_write(dir) == mtime(joinpath(dir, "sub", "b"))
         @test Supervisor.newest_write(dir) > mtime(joinpath(dir, "a"))
+        # A subdirectory that is a symbolic link is followed: a file written
+        # through it is a write of the tree. (Skipped where the system
+        # refuses the link, as Windows does without the privilege.)
+        mktempdir() do elsewhere
+            linked = try
+                symlink(elsewhere, joinpath(dir, "linked"))
+                true
+            catch e
+                e isa Base.IOError || rethrow()
+                false
+            end
+            if linked
+                sleep(2.1)
+                write(joinpath(elsewhere, "c"), "c")
+                @test Supervisor.newest_write(dir) == mtime(joinpath(elsewhere, "c"))
+                @test Supervisor.newest_write(dir) > mtime(joinpath(dir, "sub", "b"))
+            else
+                @info "newest_write through a linked directory: skipped, no symbolic link here."
+            end
+        end
     end
 
     # Refusals of complete_run by the owner record, on a run directory
@@ -1161,6 +1181,18 @@ end
         # Once the newest file is older than the limit the settlement runs.
         rm(fresh)
         @test complete(; idle_sec = 3.0) == run_dir
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
+        @test !isfile(sentinel)
+        # With force the caller vouches that no supervisor runs: a record
+        # that names a living process of this host, here this one, does not
+        # stop the settlement.
+        rm(joinpath(run_dir, "RUN_COMPLETE"))
+        write(sentinel, Supervisor.owner_record())
+        message = refused()
+        @test message !== nothing &&
+              occursin("is held by this process ($(getpid()))", message)
+        @test complete(; force = true) == run_dir
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
         @test !isfile(sentinel)
