@@ -919,7 +919,8 @@ end
 
 Seconds without a write anywhere under the run directory
 ([`newest_write`](@ref)) after which [`complete_run`](@ref) takes a stranded
-run for abandoned, when its `RUN_ACTIVE` names no owner on this host.
+run for abandoned when its `RUN_ACTIVE` names no owner on this host; the
+default of its `idle_sec`.
 """
 const STRANDED_IDLE_SEC = 60.0
 
@@ -956,7 +957,7 @@ owner_record() = sprint(
 
 The owner recorded in `<run_dir>/RUN_ACTIVE` as `(; host, pid)`
 ([`owner_record`](@ref)). `nothing` when the sentinel is absent, empty or
-not of that form: a run of a release before 3.5.2, or a sentinel placed by
+not of that form: a run of a release before 3.6.0, or a sentinel placed by
 hand.
 """
 function run_owner(run_dir::String)
@@ -1048,8 +1049,9 @@ The sentinels [`complete_run`](@ref) leaves: `RUN_COMPLETE` when the
 mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
 `RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. A
 settlement never removes the other terminal sentinel: when that one stands,
-a supervisor ended meanwhile, which only a forced settlement of a live run
-allows, and the settlement withdraws its own. With
+a supervisor ended meanwhile, which a settlement of a live run allows (a
+forced one, or one of a silent run whose owner is on another host), and the
+settlement withdraws its own. With
 [`finish_supervised!`](@ref) this leaves the supervisor's sentinel alone
 in whatever order the two finalizers interleave.
 """
@@ -1139,7 +1141,7 @@ first. The driver removes both files when it ends, so one that remains
 belongs to a process killed inside the mission phase: the run is settled as
 `RUN_ABORTED` whatever its profile holds, and a `RUN_POSTPROCESSING` beside
 the heartbeat, which only an earlier settlement can have left, is removed. A
-`RUN_POSTPROCESSING` with content is another matter: since 3.5.2 the
+`RUN_POSTPROCESSING` with content is another matter: since 3.6.0 the
 supervisor writes its record into the marker when its driver has returned,
 so a heartbeat file beside such a marker is one that could not be removed,
 and the mission phase had ended. Without a heartbeat file the mission phase
@@ -1157,17 +1159,21 @@ so that the metrology ends it at the last instant of its record
 
 Refuses, with an `ArgumentError`, a directory that is not stranded, a paced
 run whose nominal wall deadline (`deadline_wall`) has not passed, and,
-unless `force` is set, a directory that a living process holds or that was
-written to a moment ago. `RUN_ACTIVE` names the process that holds the
-directory ([`owner_record`](@ref)): a directory whose owner is a process
-alive on this host is live, however long it has been silent. Where the
-sentinel names no owner, or one on another host, the time of the last write
-anywhere under the directory decides ([`newest_write`](@ref)): within
-`idle_sec` seconds, by default [`STRANDED_IDLE_SEC`](@ref), a supervisor may
-still be at work. The settlement itself holds the directory under its own
-owner record, written once the run's snapshot has been read, and leaves its
-sentinels through [`finish_settlement!`](@ref). Two settlements started at
-the same instant are not kept apart. Returns the run directory.
+unless `force` is set, a directory that a living process holds or may hold.
+`RUN_ACTIVE` names the process that holds the directory
+([`owner_record`](@ref)). A directory whose owner is a process alive on
+this host is live, however long it has been silent; one whose owner on this
+host is gone is settled at once. Where the sentinel names no owner, or one
+on another host, the time of the last write anywhere under the directory
+stands in ([`newest_write`](@ref)): within `idle_sec` seconds, by default
+[`STRANDED_IDLE_SEC`](@ref), a supervisor may still be at work. `force`
+skips both tests and is the caller's statement that no process owns the
+directory: a settlement of a run that is alive adds its rows to the hole
+feed of that run. The snapshot of the run is read before anything is judged
+or written, so a directory whose snapshot cannot be read stays as it was
+found. The settlement holds the directory under its own owner record,
+written directly after the guards, and leaves its sentinels through
+[`finish_settlement!`](@ref). Returns the run directory.
 """
 function complete_run(
     run_id::AbstractString;
@@ -1189,11 +1195,13 @@ function complete_run(
             "[RUN] $run_id is not stranded: complete_run settles a run directory that holds RUN_ACTIVE and neither RUN_COMPLETE nor RUN_ABORTED.",
         ),
     )
+    # The snapshot first: a directory whose snapshot cannot be read is left
+    # as it was found, before anything is judged or written.
+    cfg = TelemetryCore.load_run_config(run_dir)
+    plan = post_processing_plan(cfg)
     owner = run_owner(run_dir)
-    if !force &&
-       owner !== nothing &&
-       owner.host == gethostname() &&
-       process_alive(owner.pid)
+    local_owner = owner !== nothing && owner.host == gethostname()
+    if !force && local_owner && process_alive(owner.pid)
         holder =
             owner.pid == getpid() ?
             "this process ($(owner.pid)), in which a mission or an earlier settlement took it" :
@@ -1218,14 +1226,19 @@ function complete_run(
             ),
         )
     end
-    idle = time() - newest_write(run_dir)
-    if !force && idle < idle_sec
-        throw(
+    # An owner on this host has been judged: its process is gone. Where the
+    # sentinel names none, the last write under the directory stands in.
+    if !force && !local_owner
+        idle = time() - newest_write(run_dir)
+        idle < idle_sec && throw(
             ArgumentError(
-                "[RUN] $run_id was written to $(round(Int, idle)) s ago: a supervisor may still be post-processing. Pass force = true once no process owns the directory.",
+                "[RUN] $run_id was written to $(round(Int, idle)) s ago and names no owner on this host: a supervisor may still be at work. Pass force = true once no process owns the directory.",
             ),
         )
     end
+    # The directory is this process's from here on: the record directly after
+    # the guards, so that a second settlement finds a living owner.
+    write(sentinel("RUN_ACTIVE"), owner_record())
     # A heartbeat file left behind: the driver never returned, so the mission
     # phase did not end, whatever the profile or an empty marker says. A
     # marker with content is the supervisor's own record that its driver had
@@ -1233,20 +1246,12 @@ function complete_run(
     marker = sentinel("RUN_POSTPROCESSING")
     returned = isfile(marker) && filesize(marker) > 0
     driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
-    ended =
-        !driver_killed &&
-        (isfile(sentinel("RUN_POSTPROCESSING")) || mission_ended(run_dir, anchor))
+    ended = !driver_killed && (isfile(marker) || mission_ended(run_dir, anchor))
     if ended
-        touch(sentinel("RUN_POSTPROCESSING"))
+        touch(marker)
     else
-        rm(sentinel("RUN_POSTPROCESSING"); force = true)
+        rm(marker; force = true)
     end
-    cfg = TelemetryCore.load_run_config(run_dir)
-    plan = post_processing_plan(cfg)
-    # The directory is this process's from here on. The record is written
-    # once the snapshot has been read: a failure before that leaves the
-    # sentinel as it was found.
-    write(sentinel("RUN_ACTIVE"), owner_record())
     with_supervisor_log(run_dir, plan.retention.log_rotate_bytes; append = true) do
         @info "[RUN] Completing a stranded run: post-processing from the data on disk." run_id mission_phase =
             ended ? "ended" : "interrupted"

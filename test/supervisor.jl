@@ -1029,7 +1029,7 @@ end
     mktempdir() do dir
         @test Supervisor.newest_write(dir) == 0.0
         write(joinpath(dir, "a"), "a")
-        sleep(1.1)
+        sleep(2.1)
         mkdir(joinpath(dir, "sub"))
         write(joinpath(dir, "sub", "b"), "b")
         @test Supervisor.newest_write(dir) == mtime(joinpath(dir, "sub", "b"))
@@ -1102,55 +1102,63 @@ end
         finally
             kill(child)
         end
-        # No such process, another host, no owner, no record: the idle rule
-        # refuses a directory written to a moment ago.
-        for text in (
-            "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n",
-            "host = \"$(gethostname())-elsewhere\"\npid = $(getpid())\n",
-            "",
-            "][",
-        )
+        # Another host, no owner, no record: the sentinel names no owner on
+        # this host, so the idle rule refuses a directory written to a
+        # moment ago.
+        for text in ("host = \"$(gethostname())-elsewhere\"\npid = $(getpid())\n", "", "][")
             message = refusal(text)
             @test message !== nothing &&
                   occursin("was written to", message) &&
+                  occursin("names no owner on this host", message) &&
                   !occursin("is held by", message)
             @test unsettled()
         end
-        # No owner, and every file directly in the directory older than the
-        # idle limit.
-        write(sentinel, "")
-        sleep(1.1)
-        # The newest file of the tree is younger than the limit, although
-        # no file directly in the directory is.
-        fresh = joinpath(run_dir, "ground", "fresh.tmp")
-        write(fresh, "x")
-        message = refused(; idle_sec = 1.0)
-        @test message !== nothing && occursin("was written to", message)
-        @test unsettled()
         # A negative limit is no limit.
-        rm(fresh)
         @test_throws "idle_sec" Supervisor.complete_run(
             run_id;
             idle_sec = -1.0,
             orig_stdout = devnull,
             data_root = root,
         )
-        # A snapshot that cannot be read leaves the sentinel as found, even
-        # under force.
+        # A snapshot that cannot be read is found before the owner is
+        # judged and leaves the sentinel as found, even under force.
         snapshot = joinpath(run_dir, "config_snapshot.toml")
         saved = read(snapshot)
         write(snapshot, "not a = [snapshot")
-        @test_throws ArgumentError complete(; force = true)
-        @test read(sentinel, String) == ""
+        message = refusal(Supervisor.owner_record())
+        @test message !== nothing && !occursin("is held by", message)
+        @test read(sentinel, String) == Supervisor.owner_record()
         @test unsettled()
+        @test_throws ArgumentError complete(; force = true)
+        @test read(sentinel, String) == Supervisor.owner_record()
         write(snapshot, saved)
-        # Past the idle limit the settlement runs without force. It holds the
-        # directory under its own record while it works, and the record
-        # reaches its horizon with no heartbeat file left.
-        sleep(1.1)
+        # An owner of this host that no longer exists: the settlement runs
+        # without force and with the default idle limit, although the
+        # directory was written to a moment ago. It holds the directory
+        # under its own record while it works, and the record reaches its
+        # horizon with no heartbeat file left.
+        write(sentinel, "host = \"$(gethostname())\"\npid = $(typemax(Int32))\n")
         probe = FileProbeLogger(sentinel)
-        @test complete(; idle_sec = 1.0, logger = probe) == run_dir
+        @test complete(; logger = probe) == run_dir
         @test probe.seen[] == Supervisor.owner_record()
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
+        @test !isfile(sentinel)
+        # The idle rule without an owner: every file directly in the
+        # directory is older than the limit.
+        rm(joinpath(run_dir, "RUN_COMPLETE"))
+        write(sentinel, "")
+        sleep(3.5)
+        # The newest file of the tree is younger than the limit, although
+        # no file directly in the directory is.
+        fresh = joinpath(run_dir, "ground", "fresh.tmp")
+        write(fresh, "x")
+        message = refused(; idle_sec = 3.0)
+        @test message !== nothing && occursin("was written to", message)
+        @test unsettled()
+        # Once the newest file is older than the limit the settlement runs.
+        rm(fresh)
+        @test complete(; idle_sec = 3.0) == run_dir
         @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
         @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
         @test !isfile(sentinel)
