@@ -342,7 +342,28 @@ side by side. The settlement holds the directory under its own record while
 it runs. `--force` skips both tests and belongs to a directory that no
 process owns: a process ID that the system has given to another process, as
 after the restart of a container, makes the script refuse a stranded
-directory, and `--force` settles it.
+directory, and `--force` settles it. Each test has its limit: the first
+compares the recorded host name with the present one, and the second the
+times of the files with the clock of the caller, so a host renamed since the
+run began, or a data root shared by machines whose clocks differ by the idle
+time, is outside what they guard. A write dated ahead of the caller's clock
+refuses the settlement. A `clock_anchor.toml` that cannot be read, empty or
+cut short, counts as absent.
+
+A settlement of a run that is alive, forced or made from where its
+supervisor is not seen, closes the directory as `RUN_ABORTED` while the run
+goes on, and adds its rows to the hole feed. Since 3.6.1 the supervisor
+takes the directory back when its mission phase ends: it withdraws the
+sentinel, writes `RUN_ACTIVE` again under its own record, post-processes the
+run as it ended it, and names the settlement in `supervisor.log`
+("A settlement took this directory while its run was alive"); a settlement
+that is still at work then leaves the directory to the supervisor. The
+tables are those of the run. The rows of the settlement stay in the hole
+feed and its tables stay as copies under names ending in `#1`, so such a run
+is repeated where a consumer reads the feed. In 3.6.0 the supervisor
+post-processed under the settlement's `RUN_ABORTED` and removed it
+afterwards: the directory ended with `RUN_COMPLETE` alone over tables that
+took the last instant of the record for the end of the run.
 
 ## Component Outages & Generation Gaps
 
@@ -469,7 +490,8 @@ run and a gap skips the identifiers of the segments it suppresses. The
 mapping is row-exact, `sample_rate × segment_duration_sec` being an
 integer: since 3.5.0 validation refuses a configuration whose product is
 not one (to 10⁻⁹, or to two units in the last place of the product from
-2²² samples per segment on, at most a quarter of a sample). A run made
+2²² samples per segment on, at most a quarter of a sample; a segment holds
+fewer than 2⁵³ samples). A run made
 before 3.5.0 with such a product holds rounded segments, whose rows remain
 consecutive and disjoint, with
 `payload_row = (id − 1) · round(sample_rate × segment_duration_sec) + 1`.

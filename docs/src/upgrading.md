@@ -19,6 +19,47 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.6.0 to 3.6.1
+
+The run-directory contract, the configuration schema and the arguments of
+the scripts are unchanged. Some inputs that 3.6.0 took, or stopped on with
+an error of the runtime, are now refused with a `[CONFIG]` error, and some
+results change. On the tick-clock runs of the twelve shipped scenarios every
+product is byte-identical to that of 3.6.0, wall-clock and provenance
+entries apart.
+
+| 3.6.0 | 3.6.1 |
+|---|---|
+| a contact-schedule CSV with its header and no rows runs the daily contact window, without a message | refused |
+| a schedule row with more fields than the header (a duration with a decimal comma) is cut to the header under a warning of the parser, and one with fewer is refused for a missing number | both refused as rows that cannot be read |
+| a schedule separated by semicolons or tabs is refused for the form of its instants, or, with instants given as dates, accepted and stopped later by a `MethodError` | refused: the file lacks the column `Start` |
+| `sample_rate × segment_duration_sec` of 2⁵³ or more passes the grid test, and an infinite one ends in an `InexactError`; so does a contact duration beyond 2⁵³ ms | refused |
+| an external series whose header is padded with spaces passes the validation and is refused when it is read | read |
+| `Metrology.discarded_batches` counts one batch too many for some runs whose emitter was restarted inside a recorder overflow, and one too few for a run halted at its epoch after a pre-population that ended in overflow | the batches the emitter discarded |
+| a supervisor whose directory a settlement closed while the run was alive writes the tables of an interrupted run and leaves `RUN_COMPLETE` alone | it withdraws the sentinel of the settlement before it post-processes, and names the settlement in `supervisor.log` |
+| `complete_run` stops with a `KeyError` on an empty `clock_anchor.toml`, and reports a write dated ahead of its clock as written a negative number of seconds ago | the anchor counts as absent; the write is named as dated ahead |
+| `complete_run.jl` ignores an option it does not know | refused with the usage line |
+| the loss label of a session figure is placed by an estimate of its width: beside a period label in capitals it touches the note, and with a count of three digits it crosses the end-of-run rule where a gap would hold it | placed by the width it is drawn at |
+| the note of a low-latency period runs under the loss label, or out of the axis, when the period label is long | the period label is cut, with an ellipsis, to the room left of the loss label |
+| a session figure of a window shorter than two hours carries one tick label or none | ticks every 30, 20, 15, 10, 5, 2 or 1 min (or seconds), three at least |
+
+A run that a second process settled while it was alive, with `force` or from
+where its supervisor was not seen, is recognised under 3.6.0 by its log
+alone: `supervisor.log` holds the lines of the settlement ("Completing a
+stranded run") followed by those of the supervisor's own post-processing,
+the directory holds tables under names ending in `#1`, and its terminal
+sentinel is `RUN_COMPLETE`. Its delivery table and its alert-latency table
+took the last instant of the record for the end of the run, and its hole
+feed holds the rows of the settlement. Such a run is repeated. Under 3.6.1
+the tables are those of the run and the log names the settlement; the rows
+in the hole feed remain, so the run is repeated where a consumer reads that
+feed.
+
+The statement of the accuracy of the transfer instants is corrected
+([Link Capacity and the 24-Hour Requirement](@ref)): within 1 ms of the
+exact ones up to 1 s before the end of an 8-hour `sine` pass, not up to
+0.3 s. No instant changes.
+
 ## From 3.5 to 3.6
 
 The configuration schema, the arguments of the scripts and the tables of a
@@ -40,6 +81,7 @@ entries apart.
 | a heartbeat file that cannot be removed ends the mission driver with an `IOError`, and the run as `RUN_ABORTED` | the file is reported and left; the run ends as it would have without it |
 | a `sample_rate × segment_duration_sec` above 2²³ samples per segment is refused when its product in floating point lies one unit in the last place from the integer | accepted up to two units in the last place, at most a quarter of a sample |
 | a contact-schedule CSV with a quoted or padded header, or with a byte-order mark, is refused | read |
+| the run adapter passes on an unterminated last arrival row without its batch name on a run that has ended, and `arrival_events` fails on it | the row is left out with the warning for an incomplete row |
 | "Recorder capacity" is listed in session figures with a recorder-full band, and in a summary whose buffer axis ends below the level | the entry stands where the guide is visible, in the mission summary |
 | a figure whose axis runs on past the end of the run ends its curves there without a mark | a long-dashed rule, listed as "End of run" |
 | the label "N lost this session" moves to the left end of the axis for a rule on a later day of the mission; both loss labels give way to rules that the figure does not draw | each takes a free end of its axis or a gap between the rules drawn on it |
