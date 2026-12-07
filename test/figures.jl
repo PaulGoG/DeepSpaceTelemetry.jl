@@ -217,21 +217,76 @@ end
         0.2;
         reserved_left = 0.4,
     ) == (0.985, :right)
-    @test PlotTheme.annotation_fraction(full, "0 lost (0 %)") <
-          PlotTheme.annotation_fraction(full, "1234 lost (12.34 %)")
-    @test PlotTheme.annotation_fraction(full, "a"^500) == 0.45
-    @test PlotTheme.annotation_fraction(narrow, "0 lost (0 %)") ≈
-          PlotTheme.annotation_fraction(full, "0 lost (0 %)") rtol = 0.01
-    # The width of a block that is already placed carries no cap: it is
-    # proportional to the length of the text, and the share a block asks
-    # for is that width up to 0.45.
-    @test PlotTheme.annotation_width(full, "a"^20) ≈
-          2 * PlotTheme.annotation_width(full, "a"^10)
-    @test PlotTheme.annotation_width(full, "a"^500) > 1
-    @test PlotTheme.annotation_fraction(full, "0 lost (0 %)") ==
-          PlotTheme.annotation_width(full, "0 lost (0 %)")
-    @test PlotTheme.annotation_width(narrow, "0 lost (0 %)") ≈
-          PlotTheme.annotation_width(full, "0 lost (0 %)") rtol = 0.01
+    # A slot is the anchor wherever a place holds the block, and `nothing`
+    # where the anchor falls back to the right end. A reserved width that
+    # reaches into the 0.23 the block needs at the right end leaves no place.
+    @test PlotTheme.annotation_slot(Float64[], 0.0, 10.0, 0.2) == (0.985, :right)
+    @test PlotTheme.annotation_slot([9.5], 0.0, 10.0, 0.2) == (0.015, :left)
+    @test PlotTheme.annotation_slot([0.5, 9.5], 0.0, 10.0, 0.2) == (0.5, :center)
+    @test PlotTheme.annotation_slot(collect(0.5:1.0:9.5), 0.0, 10.0, 0.2) === nothing
+    @test PlotTheme.annotation_slot(
+        [6.0, 8.0, 9.5],
+        0.0,
+        10.0,
+        0.2;
+        reserved_left = 0.4,
+    ) === nothing
+    @test PlotTheme.annotation_slot([1.0], 0.0, 0.0, 0.2) == (0.985, :right)
+    @test PlotTheme.annotation_slot(Float64[], 0.0, 10.0, 0.2; reserved_left = 0.76) ==
+          (0.985, :right)
+    @test PlotTheme.annotation_slot(Float64[], 0.0, 10.0, 0.2; reserved_left = 0.78) ===
+          nothing
+    @test PlotTheme.annotation_anchor(Float64[], 0.0, 10.0, 0.2; reserved_left = 0.78) ==
+          (0.985, :right)
+    # The rightmost place: an inset inside the right end while it is free,
+    # else an inset left of the last rule whose interval to the position
+    # before it holds the 0.23; the reserved width is the first position, and
+    # what stands under it does not count.
+    @test PlotTheme.rightmost_slot(Float64[], 0.0, 10.0, 0.2) ≈ 0.985
+    @test PlotTheme.rightmost_slot([2.0], 0.0, 10.0, 0.2) ≈ 0.985
+    @test PlotTheme.rightmost_slot([9.5], 0.0, 10.0, 0.2) ≈ 0.935
+    @test PlotTheme.rightmost_slot([9.5], 0.0, 10.0, 0.2; reserved_left = 0.4) ≈ 0.935
+    @test PlotTheme.rightmost_slot([2.0, 9.5], 0.0, 10.0, 0.2; reserved_left = 0.4) ≈ 0.935
+    @test PlotTheme.rightmost_slot([6.0, 9.5], 0.0, 10.0, 0.2; reserved_left = 0.4) ≈ 0.935
+    @test PlotTheme.rightmost_slot([6.0, 8.0, 9.5], 0.0, 10.0, 0.2; reserved_left = 0.3) ≈
+          0.585
+    @test PlotTheme.rightmost_slot([6.0, 8.0, 9.5], 0.0, 10.0, 0.2; reserved_left = 0.4) ===
+          nothing
+    @test PlotTheme.rightmost_slot(Float64[], 0.0, 10.0, 0.2; reserved_left = 0.8) ===
+          nothing
+    @test PlotTheme.rightmost_slot([-5.0, 20.0], 0.0, 10.0, 0.2) ≈ 0.985
+    @test PlotTheme.rightmost_slot([1.0], 0.0, 0.0, 0.2) ≈ 0.985
+    # Widths are measured in the face of the theme, not counted. The
+    # reference widths were read from rendered figures at the annotation
+    # size of the standard layout, 21 units; capitals are 13 % wider than
+    # half an em a character, lower case 5 to 16 % narrower.
+    PlotTheme.figure_scope() do
+        size = full.fontsize_annotation
+        @test size == 21
+        @test PlotTheme.text_width("", size) == 0.0
+        for (text, width) in (
+            ("2 lost this session", 160.31),
+            ("Low-latency period, capacity 50 %", 317.58),
+            ("Low-latency period (transient candidate A), capacity 50 %", 541.13),
+            ("Low-latency period (MBHB MERGER WINDOW A), capacity 50 %", 636.45),
+        )
+            @test PlotTheme.text_width(text, size) ≈ width rtol = 0.01
+            @test PlotTheme.text_width(text, narrow.fontsize_annotation) ≈
+                  narrow.scale * width rtol = 0.01
+        end
+        # The width laid out is the width drawn: the box of the glyphs of a
+        # text in an axis of a rendered figure.
+        fig = Makie.Figure(size = (900, 300))
+        ax = Makie.Axis(fig[1, 1])
+        sample = "Low-latency period (MBHB MERGER WINDOW A), capacity 50 %"
+        plot = Makie.text!(ax, 0.02, 0.5; text = sample, space = :relative, fontsize = size)
+        Makie.colorbuffer(fig)
+        box = Makie.boundingbox(plot, :pixel)
+        drawn = maximum(box)[1] - minimum(box)[1]
+        @test PlotTheme.text_width(sample, size) ≈ drawn atol = 0.01
+        @test PlotTheme.annotation_share(ax, sample, size) ≈
+              drawn / ax.scene.viewport[].widths[1] atol = 1e-5
+    end
     # The lower panel of a stacked pair prunes the tick at its upper limit.
     pruned = PlotTheme.UpperPrunedTicks()
     @test PlotTheme.Makie.get_tickvalues(pruned, 0.0, 150.0) == [0.0, 50.0, 100.0]
@@ -354,6 +409,119 @@ end
 
     # The raster is skipped, not failed, when the run carries no timeline.
     @test MissionFigures.plot_state_raster(mktempdir()) === nothing
+end
+
+@testset "Session annotations and ticks" begin
+    t(h, m, s = 0) = DateTime(2035, 1, 1, h, m, s)
+    ticks(a, b) = MissionFigures.session_time_ticks(a, b)
+    # Whole hours from the hour of the start while two of them lie in the
+    # window; otherwise the coarsest of 30, 20, 15, 10, 5, 2, 1 min and of the
+    # same seconds that puts three ticks into it.
+    @test ticks(t(6, 0), t(14, 0)) == (collect(t(6, 0):Hour(1):t(14, 0)), "HH:MM")
+    @test ticks(t(6, 5), t(8, 0)) == ([t(6, 0), t(7, 0), t(8, 0)], "HH:MM")
+    @test ticks(t(6, 0), t(7, 0)) == ([t(6, 0), t(7, 0)], "HH:MM")
+    @test ticks(t(6, 1), t(7, 59)) == ([t(6, 30), t(7, 0), t(7, 30)], "HH:MM")
+    @test ticks(t(6, 20), t(7, 50)) == ([t(6, 30), t(7, 0), t(7, 30)], "HH:MM")
+    @test ticks(t(6, 5), t(6, 55)) == ([t(6, 15), t(6, 30), t(6, 45)], "HH:MM")
+    @test ticks(t(6, 5), t(6, 25)) ==
+          ([t(6, 5), t(6, 10), t(6, 15), t(6, 20), t(6, 25)], "HH:MM")
+    @test ticks(t(23, 50), t(23, 50) + Minute(30)) == (
+        [t(23, 50), t(23, 50) + Minute(10), t(23, 50) + Minute(20), t(23, 50) + Minute(30)],
+        "HH:MM",
+    )
+    @test ticks(t(6, 5, 10), t(6, 5, 50)) ==
+          ([t(6, 5, 15), t(6, 5, 30), t(6, 5, 45)], "HH:MM:SS")
+    @test ticks(t(6, 0), t(6, 0, 2)) == ([t(6, 0), t(6, 0, 1), t(6, 0, 2)], "HH:MM:SS")
+    # A window that no step fills keeps the whole hours.
+    @test ticks(t(6, 0) + Millisecond(500), t(6, 0) + Millisecond(1500)) ==
+          ([t(6, 0)], "HH:MM")
+
+    # The note of a low-latency period. `fits` here counts characters.
+    period(label; capacity = 0.5) =
+        TelemetryCore.ContactWindow(t(6, 5), t(6, 25), capacity, true, label)
+    bare = "Low-latency period, capacity 50 %"
+    note(window, limit) =
+        MissionFigures.period_note(window; fits = text -> length(text) <= limit)
+    @test MissionFigures.period_note(period("probe")) ==
+          "Low-latency period (probe), capacity 50 %"
+    @test MissionFigures.period_note(period("probe"; capacity = 0.25)) ==
+          "Low-latency period (probe), capacity 25 %"
+    @test MissionFigures.period_note(period("")) == bare
+    @test MissionFigures.period_note(period(""); fits = Returns(false)) == bare
+    @test MissionFigures.period_note(period("probe"); fits = Returns(false)) == bare
+    # The whole note of this label has 57 characters; a note that keeps k
+    # characters of the label has 37 + k with its ellipsis.
+    candidate = period("transient candidate A")
+    @test note(candidate, 57) == "Low-latency period (transient candidate A), capacity 50 %"
+    @test note(candidate, 56) == "Low-latency period (transient candidate…), capacity 50 %"
+    @test note(candidate, 47) == "Low-latency period (transient…), capacity 50 %"
+    @test note(candidate, 45) == "Low-latency period (transien…), capacity 50 %"
+    @test note(candidate, 38) == "Low-latency period (t…), capacity 50 %"
+    @test note(candidate, 37) == bare
+    # A label is cut between graphemes: three letters with a combining
+    # accent are six characters, and a room of 40 holds one of them (39),
+    # not one and the bare letter of the next (40).
+    @test note(period("e\u0301e\u0301e\u0301"), 40) ==
+          "Low-latency period (e\u0301…), capacity 50 %"
+    # No note is left with an empty parenthesis: where the room holds the
+    # ellipsis alone, after a label that begins with a space, the label goes.
+    @test note(period(" x"), 38) == "Low-latency period ( x), capacity 50 %"
+    @test note(period(" x"), 37) == bare
+
+    # The texts of the lower session panel, with every character one
+    # hundredth of the axis wide: the loss label 0.19, the note of "probe"
+    # 0.41, the note without label 0.33; the inset is 0.015.
+    share(text) = length(text) / 100
+    digits(n) = join(k % 10 for k in 1:n)
+    cut(label, k) = "Low-latency period ($(first(label, k))…), capacity 50 %"
+    lost = "2 lost this session"
+    pass = TelemetryCore.ContactWindow(t(6, 5), t(6, 25))
+    place(rules, window, n_lost; width = share) =
+        MissionFigures.session_annotations(rules, 0.0, 10.0, window, n_lost, width)
+    # A regular pass: no note; the label as on any axis.
+    @test place(Float64[], pass, 0) == (; note = "", label = nothing)
+    @test place([9.0], pass, 2) ==
+          (; note = "", label = (; text = lost, x = 0.015, align = :left))
+    # A period whose note leaves the right end free.
+    whole = "Low-latency period (probe), capacity 50 %"
+    @test place(Float64[], period("probe"), 0) == (; note = whole, label = nothing)
+    @test place(Float64[], period("probe"), 2) ==
+          (; note = whole, label = (; text = lost, x = 0.985, align = :right))
+    # A rule at 90 %: the middle between the note (to 0.425) and the rule.
+    placed = place([9.0], period("probe"), 2)
+    @test placed.note == whole
+    @test placed.label.align === :center && placed.label.x ≈ 0.6625
+    # Without label the note ends at 0.345.
+    placed = place([9.0], period(""), 2)
+    @test placed.note == bare
+    @test placed.label.align === :center && placed.label.x ≈ 0.6225
+    # A label of 45 characters: the whole note would end at 0.825, inside
+    # the 0.22 the loss label needs at the right end, and gives way. The
+    # loss label keeps the right end, and the note the 39 characters that
+    # end an inset before it (at 0.775 of 0.78).
+    placed = place(Float64[], period(digits(45)), 2)
+    @test placed.label == (; text = lost, x = 0.985, align = :right)
+    @test placed.note == cut(digits(45), 39)
+    # With a rule at 85 % the loss label stands an inset left of the rule
+    # and the note keeps 24 characters.
+    placed = place([8.5], period(digits(45)), 2)
+    @test placed.label.align === :right && placed.label.x ≈ 0.835
+    @test placed.note == cut(digits(45), 24)
+    # Rules at 58, 75 and 90 %: the only interval that holds the loss label
+    # is the one from the note without its label to the first rule, and the
+    # room left of the loss label holds no part of the label.
+    placed = place([5.8, 7.5, 9.0], period(digits(45)), 2)
+    @test placed.label.align === :right && placed.label.x ≈ 0.565
+    @test placed.note == bare
+    # No interval holds the loss label: it stands at the right end, across
+    # the rule, and the note stays whole.
+    @test place([4.0, 5.5, 7.0, 8.5], period("probe"), 2) ==
+          (; note = whole, label = (; text = lost, x = 0.985, align = :right))
+    # Without losses the note is cut to the axis: with characters of 1/120
+    # of the axis, 79 of the 90 of this label.
+    placed = place(Float64[], period(digits(90)), 0; width = text -> length(text) / 120)
+    @test placed.label === nothing
+    @test placed.note == cut(digits(90), 79)
 end
 
 @testset "Publication figure export" begin
@@ -893,6 +1061,35 @@ end
         for plot in block.scene.plots if
         plot isa Makie.Text && occursin("lost this session", string(plot.text[]))
     )
+    # The lower panel of a session figure, and the strip of a summary.
+    lower_panel(fig) = only(
+        block for block in fig.content if
+        block isa Makie.Axis && block.ylabel[] == "Received data batches"
+    )
+    text_string(plot) =
+        plot.text[] isa AbstractString ? String(plot.text[]) : String(only(plot.text[]))
+    # The in-axis texts of the lower panel as drawn: the figure is rendered,
+    # and the horizontal extent of the glyphs of each text is read as shares
+    # of the axis width. `half_pixel` is the tolerance of a comparison.
+    function drawn_texts(fig)
+        Makie.colorbuffer(fig)
+        axis = lower_panel(fig)
+        width = axis.scene.viewport[].widths[1]
+        boxes = Dict{Symbol,Tuple{Float64,Float64}}()
+        strings = Dict{Symbol,String}()
+        for plot in axis.scene.plots
+            plot isa Makie.Text || continue
+            key = occursin("lost this session", text_string(plot)) ? :label : :note
+            box = Makie.boundingbox(plot, :pixel)
+            boxes[key] = (minimum(box)[1] / width, maximum(box)[1] / width)
+            strings[key] = text_string(plot)
+        end
+        return (; boxes, strings, half_pixel = 0.5 / width)
+    end
+    labelled_period(k, label) = TelemetryCore.ContactWindow(m(5), m(k), 0.5, true, label)
+    # The beginning of the period label that a cut note keeps.
+    kept_label(note) =
+        String(chopsuffix(chopprefix(note, "Low-latency period ("), "…), capacity 50 %"))
 
     # Halted at 06:20, with three things declared for after the stop: a
     # marker at 06:22, a blackout from 06:22, and the end, at 06:24, of a
@@ -1200,15 +1397,15 @@ end
     end
 
     # Two batches lost at 06:15 on a run halted at 06:20, no other rule in the
-    # figure. The label takes the right end of the axis unless a rule stands in
-    # the right fifth it needs and none in the left: the end of the run does,
-    # at 88 % of the window to 06:22, and does not at 75 % of the window to
-    # 06:25; a window the run covers has no such rule. At 79 % of the window
-    # to 06:24 the rule lies outside the right fifth but inside the 0.228 the
-    # label needs with its insets. A marker at 06:06 takes the left end as
-    # well, and the label goes to the middle of the gap. The summary has three
-    # panels, so three rules at the stop, and the rule at a third of its axis
-    # leaves the right end free.
+    # figure. The label, 160 of the 969 units of its axis, needs 0.195 of the
+    # axis with its two insets, and takes the right end unless a rule stands
+    # in that share and none in the same share at the left: the end of the
+    # run does, at 88 % of the window to 06:22 and at 83 % of the window to
+    # 06:23, and does not at 79 % of the window to 06:24 or at 75 % of the
+    # window to 06:25; a window the run covers has no such rule. A marker at
+    # 06:06 takes the left end as well, and the label goes to the middle of
+    # the gap. The summary has three panels, so three rules at the stop, and
+    # the rule at a third of its axis leaves the right end free.
     mktempdir() do dir
         fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
         for component in ("emitter", "receiver")
@@ -1225,8 +1422,15 @@ end
             @test lost_label_x(right) ≈ 0.985
             @test lost_label_side(MissionFigures.session_figure(ctx, window(-5, 15))) ===
                   :right
-            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 24))) ===
+            @test lost_label_side(MissionFigures.session_figure(ctx, window(5, 23))) ===
                   :left
+            beside = MissionFigures.session_figure(ctx, window(5, 24))
+            @test lost_label_side(beside) === :right
+            # As drawn: the label ends an inset inside the frame and begins
+            # more than an inset right of the rule at 15/19 of the axis.
+            drawn = drawn_texts(beside)
+            @test drawn.boxes[:label][2] ≈ 0.985 atol = 0.002
+            @test drawn.boxes[:label][1] > 15 / 19 + 0.015
             summary = MissionFigures.summary_figure(ctx)
             @test length(run_end_rules(summary)) == 3
             @test all(≈(20 / 60), run_end_rules(summary))
@@ -1296,11 +1500,11 @@ end
         end
     end
     # In a low-latency window the note of the period holds the left end, up
-    # to 44 % of the axis for the note of this period. Halted at 06:20 in a
+    # to 42 % of the axis for the note of this period. Halted at 06:20 in a
     # period to 06:22, the end-of-run rule stands at 88 % of the axis, where
-    # the label would sit: the label, 0.23 of the axis with its insets, goes
-    # to the middle between the note and the rule. In a period to 06:40 the
-    # rule stands at 43 % and the label keeps the right end.
+    # the label would sit: the label, 0.195 of the axis with its insets, goes
+    # to the middle between the note and the rule, at 65 %. In a period to
+    # 06:40 the rule stands at 43 % and the label keeps the right end.
     mktempdir() do dir
         fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2), wall_seconds = 60.0)
         for component in ("emitter", "receiver")
@@ -1311,35 +1515,150 @@ end
             period(k) = TelemetryCore.ContactWindow(m(5), m(k), 0.5, true, "probe")
             between = MissionFigures.session_figure(ctx, period(22))
             @test lost_label_side(between) === :center
-            @test 0.55 < lost_label_x(between) < 0.77
+            @test lost_label_x(between) ≈ 0.651 atol = 0.01
             free = MissionFigures.session_figure(ctx, period(40))
             @test lost_label_side(free) === :right
             @test lost_label_x(free) ≈ 0.985
         end
     end
-    # A period with a long label: its note, 57 characters, takes 61 % of
-    # the axis with its inset, more than the 0.45 a block may ask for.
-    # Halted at 06:22 in a period to 06:25, the end-of-run rule stands at
-    # 85 % of the axis, and the label goes into what is left between the
-    # whole note and the rule, clear of both.
-    mktempdir() do dir
-        fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => 2))
-        for component in ("emitter", "receiver")
-            component_event(dir, 22, component, "stop")
+    # A period with a long label, halted at 06:22 in a period to 06:25: the
+    # end-of-run rule stands at 85 % of the axis. The note takes 56 % of the
+    # axis, and the loss label goes into the middle of what is left between
+    # the whole note and the rule, with 2 lost batches and with 128. The
+    # boxes are those of the drawn glyphs: the label keeps an inset from the
+    # note and from the rule.
+    for (lost, label_box) in ((2, (0.6290, 0.7944)), (128, (0.6182, 0.8053)))
+        mktempdir() do dir
+            fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => lost))
+            for component in ("emitter", "receiver")
+                component_event(dir, 22, component, "stop")
+            end
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope() do
+                fig = MissionFigures.session_figure(
+                    ctx,
+                    labelled_period(25, "transient candidate A"),
+                )
+                @test lost_label_side(fig) === :center
+                drawn = drawn_texts(fig)
+                @test drawn.strings[:note] ==
+                      "Low-latency period (transient candidate A), capacity 50 %"
+                note, label = drawn.boxes[:note], drawn.boxes[:label]
+                @test note[1] ≈ 0.015 atol = 0.002
+                @test note[2] ≈ 0.5734 atol = 0.005
+                @test note[2] - note[1] > 0.45
+                @test label[1] ≈ label_box[1] atol = 0.005
+                @test label[2] ≈ label_box[2] atol = 0.005
+                @test label[1] - note[2] >= 0.015 - drawn.half_pixel
+                @test 17 / 20 - label[2] >= 0.015 - drawn.half_pixel
+            end
         end
+    end
+    # The same halt with a label in capitals: its note would take 66 % of
+    # the axis and leave the loss label no room before the rule, so the note
+    # gives way. The loss label stands an inset left of the rule, and the
+    # period label is cut to what the room left of it holds: all but its
+    # last three characters with 2 lost batches, 14 to 18 of its 20 with 128.
+    for (lost, kept) in ((2, 17:17), (128, 14:18))
+        mktempdir() do dir
+            fixture(dir, [(0, 5), (10, 7), (15, 7)]; lost = Dict(15 => lost))
+            for component in ("emitter", "receiver")
+                component_event(dir, 22, component, "stop")
+            end
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope() do
+                fig = MissionFigures.session_figure(
+                    ctx,
+                    labelled_period(25, "MBHB MERGER WINDOW A"),
+                )
+                @test lost_label_side(fig) === :right
+                @test lost_label_x(fig) ≈ 17 / 20 - 0.015
+                drawn = drawn_texts(fig)
+                text = drawn.strings[:note]
+                @test endswith(text, "…), capacity 50 %")
+                @test startswith("MBHB MERGER WINDOW A", kept_label(text))
+                @test length(kept_label(text)) in kept
+                lost == 2 &&
+                    @test text == "Low-latency period (MBHB MERGER WINDO…), capacity 50 %"
+                note, label = drawn.boxes[:note], drawn.boxes[:label]
+                @test note[1] ≈ 0.015 atol = 0.002
+                @test label[2] ≈ 0.835 atol = 0.002
+                @test label[1] - note[2] >= 0.015 - drawn.half_pixel
+            end
+        end
+    end
+    # Period labels of 40, 60 and 79 characters on a run that covers the
+    # period, so no rule stands in it. With 2 lost batches the loss label
+    # holds the right end: the note of 40 characters stays whole beside it,
+    # the one of 60 is cut to the room left of it (44 characters kept, 40 to
+    # 48 admitted), also on a figure 100 mm wide. Halted at 06:22, the label
+    # of 60 gives way to the loss label left of the rule (27 kept, 23 to 31
+    # admitted). Without losses the note of 79 characters is cut to the axis
+    # (63 kept, 58 to 68 admitted).
+    long = "massive black hole binary merger alert 7, protected interval of the second pass"
+    @test length(long) == 79
+    narrow_style = PlotTheme.style_for_width(100.0)
+    for (label, lost, halt, style, kept, right_edge) in (
+        (first(long, 40), 2, nothing, PlotTheme.PlotStyle(), 40:40, 0.985),
+        (first(long, 60), 2, nothing, PlotTheme.PlotStyle(), 40:48, 0.985),
+        (first(long, 60), 2, nothing, narrow_style, 40:48, 0.985),
+        (first(long, 60), 2, 22, PlotTheme.PlotStyle(), 23:31, 0.835),
+        (long, 0, nothing, PlotTheme.PlotStyle(), 58:68, nothing),
+    )
+        mktempdir() do dir
+            fixture(
+                dir,
+                [(0, 5), (10, 7), (15, 7)];
+                lost = lost > 0 ? Dict(15 => lost) : Dict{Int,Int}(),
+            )
+            if halt !== nothing
+                for component in ("emitter", "receiver")
+                    component_event(dir, halt, component, "stop")
+                end
+            end
+            ctx, _ = context(dir)
+            PlotTheme.figure_scope(style) do
+                fig = MissionFigures.session_figure(ctx, labelled_period(25, label); style)
+                drawn = drawn_texts(fig)
+                text = drawn.strings[:note]
+                note = drawn.boxes[:note]
+                @test note[1] ≈ 0.015 atol = 0.004
+                if length(label) == 40
+                    @test text == "Low-latency period ($(label)), capacity 50 %"
+                else
+                    @test endswith(text, "…), capacity 50 %")
+                    @test startswith(label, kept_label(text))
+                end
+                length(label) == 40 || @test length(kept_label(text)) in kept
+                if right_edge === nothing
+                    @test !haskey(drawn.boxes, :label)
+                    @test note[2] <= 0.985 + drawn.half_pixel
+                else
+                    @test lost_label_side(fig) === :right
+                    box = drawn.boxes[:label]
+                    @test box[2] ≈ right_edge atol = 0.004
+                    @test box[1] - note[2] >= 0.015 - drawn.half_pixel
+                end
+            end
+        end
+    end
+    # The time axis of a session figure carries whole hours while two of them
+    # lie in the window, and a finer step otherwise: five minutes in a window
+    # of 20 min, a quarter of an hour in one of 50 min.
+    mktempdir() do dir
+        fixture(dir, [(0, 5), (10, 7), (15, 7), (50, 9), (120, 11)]; wall_seconds = 180.0)
         ctx, _ = context(dir)
         PlotTheme.figure_scope() do
-            style = PlotTheme.PlotStyle()
-            width(text) = PlotTheme.annotation_width(style, text)
-            note = "Low-latency period (transient candidate A), capacity 50 %"
-            long =
-                TelemetryCore.ContactWindow(m(5), m(25), 0.5, true, "transient candidate A")
-            fig = MissionFigures.session_figure(ctx, long)
-            @test length(note) == 57 && width(note) > 0.45
-            @test lost_label_side(fig) === :center
-            half = 0.5 * width("2 lost this session")
-            @test 0.015 + width(note) < lost_label_x(fig) - half
-            @test lost_label_x(fig) + half < 17 / 20
+            for (stop_minute, labels, minutes) in (
+                (25, ["06:05", "06:10", "06:15", "06:20", "06:25"], [5, 10, 15, 20, 25]),
+                (55, ["06:15", "06:30", "06:45"], [15, 30, 45]),
+                (125, ["06:00", "07:00", "08:00"], [0, 60, 120]),
+            )
+                fig = MissionFigures.session_figure(ctx, window(5, stop_minute))
+                values, shown = lower_panel(fig).xticks[]
+                @test shown == labels
+                @test values ≈ minutes ./ 60
+            end
         end
     end
     # A disruption whose recovery ends at the stop, 06:20: the end-of-run

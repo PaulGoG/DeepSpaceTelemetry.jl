@@ -38,7 +38,8 @@ using CairoMakie:
     xlims!,
     ylims!
 using DataFrames: DataFrames, DataFrame, nrow
-using Dates: Dates, DateTime, Hour, Millisecond, Second
+using Dates: Dates, DateTime, Hour, Millisecond, Minute, Second
+using Unicode: graphemes
 
 """
     hours_since(t::DateTime, t0::DateTime) -> Float64
@@ -932,7 +933,7 @@ shading_patch(fill, edge, linestyle::Symbol, style::PlotTheme.PlotStyle) = [
 The x positions [h since the mission epoch] of the upright rules drawn on
 `ax`: the edges of the event windows, the event markers and the end-of-run
 rule that [`decorate_axis!`](@ref) left there. In-axis annotations are
-placed against these positions ([`PlotTheme.annotation_anchor`](@ref)), so
+placed against these positions ([`PlotTheme.annotation_slot`](@ref)), so
 that a text keeps clear of the rules of its own axis and gives way to no
 rule that the axis does not show.
 """
@@ -1315,6 +1316,7 @@ function summary_figure(
 
     # Lost strip: rare discrete events get a small linear axis of their own;
     # under the received bands they would be a flat line.
+    strip_label = nothing
     axes_to_link = [ax1, ax2]
     if ctx.show_lost_panel
         lost_curve = ctx.has_loss_cols ? Float64.(df.Lost_Count) : zeros(length(df_x))
@@ -1352,29 +1354,14 @@ function summary_figure(
             markersize = style.markersize,
             strokewidth = 0,
         )
-        # A lossless run reads "0 lost (0 %)". The text takes a free end of the
-        # axis or a gap between the upright rules drawn on it.
+        # A lossless run reads "0 lost (0 %)". The text is drawn once the figure
+        # has its final size.
         lost_final = Int(lost_curve[end])
         pct = 100 * lost_final / max(1.0, Float64(df.Ground_Total[end]) + lost_final)
         lost_text =
             lost_final == 0 ? "0 lost (0 %)" :
             "$lost_final lost ($(round(pct, sigdigits = 3)) %)"
-        anchor, halign = PlotTheme.annotation_anchor(
-            drawn_rules(ax3),
-            0.0,
-            max_x_h,
-            PlotTheme.annotation_fraction(style, lost_text),
-        )
-        text!(
-            ax3,
-            anchor,
-            0.88,
-            text = lost_text,
-            space = :relative,
-            align = (halign, :top),
-            fontsize = style.fontsize_annotation,
-            color = PlotTheme.COLOR_LOST,
-        )
+        strip_label = (ax3, lost_text)
         push!(axes_to_link, ax3)
         hidexdecorations!(ax2, grid = false, ticks = false)
     end
@@ -1394,6 +1381,28 @@ function summary_figure(
     rows = [1 => style.panel_height, 2 => style.panel_height]
     ctx.show_lost_panel && push!(rows, 3 => style.strip_height)
     PlotTheme.size_to_panels!(fig, rows...)
+
+    # The loss count takes a free end of its axis or a gap between the upright
+    # rules drawn on it, by its measured width against the axis as laid out.
+    if strip_label !== nothing
+        strip, lost_text = strip_label
+        anchor, halign = PlotTheme.annotation_anchor(
+            drawn_rules(strip),
+            0.0,
+            max_x_h,
+            PlotTheme.annotation_share(strip, lost_text, style.fontsize_annotation),
+        )
+        text!(
+            strip,
+            anchor,
+            0.88,
+            text = lost_text,
+            space = :relative,
+            align = (halign, :top),
+            fontsize = style.fontsize_annotation,
+            color = PlotTheme.COLOR_LOST,
+        )
+    end
 
     return fig
 end
@@ -1437,6 +1446,214 @@ function session_extent(ctx::PlotContext, window::TelemetryCore.ContactWindow)
 end
 
 """
+Tick steps of a session axis that holds fewer than two whole hours, coarsest
+first ([`session_time_ticks`](@ref)).
+"""
+const SESSION_TICK_STEPS = (
+    Minute(30),
+    Minute(20),
+    Minute(15),
+    Minute(10),
+    Minute(5),
+    Minute(2),
+    Minute(1),
+    Second(30),
+    Second(20),
+    Second(15),
+    Second(10),
+    Second(5),
+    Second(2),
+    Second(1),
+)
+
+"""
+    session_time_ticks(start::DateTime, stop::DateTime) -> Tuple{Vector{DateTime},String}
+
+Tick instants of the time axis of a session figure spanning `[start, stop]`
+and the format of their labels. Whole hours from the hour of `start`
+(`"HH:MM"`) while at least two of them lie in the window; otherwise the
+coarsest step of [`SESSION_TICK_STEPS`](@ref) that puts at least three ticks
+into the window, on the grid of that step (`"HH:MM"`, and `"HH:MM:SS"` for a
+step below one minute). A window that no step fills, shorter than about three
+seconds, keeps the whole hours.
+"""
+function session_time_ticks(start::DateTime, stop::DateTime)
+    hourly = collect(floor(start, Hour(1)):Hour(1):stop)
+    count(>=(start), hourly) >= 2 && return (hourly, "HH:MM")
+    for step in SESSION_TICK_STEPS
+        ticks = collect(ceil(start, step):step:stop)
+        length(ticks) >= 3 && return (ticks, step < Minute(1) ? "HH:MM:SS" : "HH:MM")
+    end
+    return (hourly, "HH:MM")
+end
+
+"""
+    period_note(window::TelemetryCore.ContactWindow; fits = Returns(true)) -> String
+
+The note of the low-latency period `window` in its session figure,
+`Low-latency period (<label>), capacity <c> %`, without the parenthesis for
+a period without label. `fits(text)` states whether a text has room. When
+the whole note has none, the label is cut to its longest beginning, by
+grapheme and without trailing whitespace, whose note fits, and closed by an
+ellipsis; when no beginning fits, the note is written without the label,
+whether or not that fits. `fits` is taken to be monotone: where a note does
+not fit, no longer one does.
+"""
+function period_note(window::TelemetryCore.ContactWindow; fits = Returns(true))
+    capacity = ", capacity $(round(Int, 100 * window.capacity)) %"
+    bare = "Low-latency period" * capacity
+    isempty(window.label) && return bare
+    note(label) = "Low-latency period ($(label))" * capacity
+    whole = note(window.label)
+    fits(whole) && return whole
+    clusters = collect(graphemes(window.label))
+    cut(k) = rstrip(join(clusters[1:k]))
+    # Bisection on the number of graphemes kept: the note of `kept` fits, or
+    # `kept` is zero.
+    kept, upper = 0, length(clusters) - 1
+    while kept < upper
+        middle = (kept + upper + 1) ÷ 2
+        if fits(note(cut(middle) * "…"))
+            kept = middle
+        else
+            upper = middle - 1
+        end
+    end
+    (kept == 0 || isempty(cut(kept))) && return bare
+    return note(cut(kept) * "…")
+end
+
+# Left edge of a block of relative width `fraction` anchored at `x`.
+block_left(x::Real, align::Symbol, fraction::Real) =
+    align === :right ? x - fraction : align === :center ? x - fraction / 2 : x
+
+# The loss count of a session and its place (session_annotations).
+function session_loss_label(
+    rules,
+    x_lo::Real,
+    x_hi::Real,
+    window::TelemetryCore.ContactWindow,
+    n_lost::Integer,
+    share,
+)
+    inset = PlotTheme.ANNOTATION_EDGE_INSET
+    text = "$n_lost lost this session"
+    fraction = share(text)
+    if !window.low_latency
+        x, align = PlotTheme.annotation_anchor(rules, x_lo, x_hi, fraction)
+        return (; text, x, align)
+    end
+    slot = PlotTheme.annotation_slot(
+        rules,
+        x_lo,
+        x_hi,
+        fraction;
+        reserved_left = inset + share(period_note(window)),
+    )
+    if slot === nothing
+        # The note gives way: the label stands as far right as a place holds
+        # it beside the note without its period label.
+        bare = period_note(window; fits = Returns(false))
+        edge = PlotTheme.rightmost_slot(
+            rules,
+            x_lo,
+            x_hi,
+            fraction;
+            reserved_left = inset + share(bare),
+        )
+        slot = (something(edge, 1 - inset), :right)
+    end
+    x, align = slot
+    return (; text, x, align)
+end
+
+"""
+    session_annotations(rules, x_lo, x_hi, window, n_lost, share) -> NamedTuple
+
+The in-axis texts of the lower panel of a session figure, as
+`(; note, label)`. `note` is the note of a low-latency period
+([`period_note`](@ref)), which holds the left end of the axis, and is empty
+for a regular pass. `label` is the loss count as `(; text, x, align)`, with
+the relative position and the horizontal alignment of its anchor, or
+`nothing` for a session without losses. `rules` are the x positions of the
+upright rules drawn on the axis spanning `[x_lo, x_hi]`
+([`drawn_rules`](@ref)), and `share(text)` is the width of a text as a
+fraction of the axis ([`PlotTheme.annotation_share`](@ref)).
+
+The label takes a free end of the axis or the middle of a gap between the
+rules ([`PlotTheme.annotation_anchor`](@ref)); in a low-latency window, the
+right end or a gap between the whole note and the rules to its right
+([`PlotTheme.annotation_slot`](@ref)). Where neither holds it, the note
+gives way: the label takes the rightmost place that holds it beside the note
+without its period label ([`PlotTheme.rightmost_slot`](@ref)), or the right
+end when there is none, and the note keeps as much of the period label as
+the room to the left of the loss label holds. Without losses the note is cut
+to the axis.
+"""
+function session_annotations(
+    rules,
+    x_lo::Real,
+    x_hi::Real,
+    window::TelemetryCore.ContactWindow,
+    n_lost::Integer,
+    share,
+)
+    inset = PlotTheme.ANNOTATION_EDGE_INSET
+    label =
+        n_lost > 0 ? session_loss_label(rules, x_lo, x_hi, window, n_lost, share) : nothing
+    window.low_latency || return (; note = "", label)
+    # The note ends an inset before the loss label, or before the frame.
+    room =
+        label === nothing ? 1 - inset :
+        block_left(label.x, label.align, share(label.text)) - inset
+    note = period_note(window; fits = text -> inset + share(text) <= room)
+    return (; note, label)
+end
+
+"""
+    annotate_session!(ax, window, n_lost, x_lo, x_hi; style) -> ax
+
+Draws the in-axis texts of the lower panel `ax` of a session figure
+([`session_annotations`](@ref)) by their measured widths. The axis is read
+as laid out: called last, after [`PlotTheme.size_to_panels!`](@ref).
+"""
+function annotate_session!(
+    ax,
+    window::TelemetryCore.ContactWindow,
+    n_lost::Integer,
+    x_lo::Real,
+    x_hi::Real;
+    style::PlotTheme.PlotStyle,
+)
+    share(text) = PlotTheme.annotation_share(ax, text, style.fontsize_annotation)
+    placed = session_annotations(drawn_rules(ax), x_lo, x_hi, window, n_lost, share)
+    if placed.label !== nothing
+        text!(
+            ax,
+            placed.label.x,
+            0.985,
+            text = placed.label.text,
+            space = :relative,
+            align = (placed.label.align, :top),
+            fontsize = style.fontsize_annotation,
+            color = PlotTheme.COLOR_LOST,
+        )
+    end
+    if !isempty(placed.note)
+        text!(
+            ax,
+            PlotTheme.ANNOTATION_EDGE_INSET,
+            0.985,
+            text = placed.note,
+            space = :relative,
+            align = (:left, :top),
+            fontsize = style.fontsize_annotation,
+        )
+    end
+    return ax
+end
+
+"""
     session_figure(ctx::PlotContext, window::TelemetryCore.ContactWindow; style) -> Union{Nothing,Figure}
 
 Builds the session figure of one contact `window`, a nominal pass or a
@@ -1447,6 +1664,10 @@ spans the window; on a run whose record ends inside it the capacity curves,
 the event layers and the legend end at the end of the run, which a long-dashed
 rule marks ([`mark_run_end!`](@ref)), and the received counts at the end of the
 receiver's record ([`session_extent`](@ref)).
+The loss count and the note of a low-latency period are placed by their
+measured widths ([`session_annotations`](@ref)); the time axis carries whole
+hours, or a finer step where the window holds fewer than two
+([`session_time_ticks`](@ref)).
 Returns `nothing` when the window lies outside the run or holds fewer than
 two metrics rows. Must run inside the telemetry theme.
 [`plot_session`](@ref) saves it.
@@ -1478,10 +1699,9 @@ function session_figure(
     )
     sess_degraded = maximum(abs.(capacity.nominal .- capacity.effective)) > 0.1
 
-    tick_start_dt = floor(min_sess_dt, Hour(1))
-    session_tick_vals_dt = collect(tick_start_dt:Hour(1):max_sess_dt)
+    session_tick_vals_dt, tick_format = session_time_ticks(min_sess_dt, max_sess_dt)
     session_tick_vals_h = [hours_since(t, ctx.t_start) for t in session_tick_vals_dt]
-    session_tick_labels = [Dates.format(t, "HH:MM") for t in session_tick_vals_dt]
+    session_tick_labels = [Dates.format(t, tick_format) for t in session_tick_vals_dt]
 
     session_hours = [hours_since(t, ctx.t_start) for t in session_df.SimTime]
     plot_x = Float64[min_sess_h; session_hours; extent.hold]
@@ -1579,14 +1799,6 @@ function session_figure(
         style,
     )
 
-    # The note of a low-latency period, which holds the left end of the
-    # lower panel.
-    period_note =
-        window.low_latency ?
-        "Low-latency period" *
-        (isempty(window.label) ? "" : " ($(window.label))") *
-        ", capacity $(round(Int, 100 * window.capacity)) %" : ""
-
     # Session losses get no strip, which would sit empty on loss-free days:
     # ✕ pins near the top at the loss instants and a corner count, both
     # omitted when the session lost nothing.
@@ -1605,42 +1817,6 @@ function session_figure(
             color = PlotTheme.COLOR_LOST,
             markersize = style.markersize,
             strokewidth = 0,
-        )
-        # The label takes a free end of the axis or a gap between the upright
-        # rules drawn on it, the end-of-run rule among them. In a low-latency
-        # window the left end holds the note: the label takes the right end
-        # or a gap between the note and the rules to its right.
-        lost_text = "$n_lost_sess lost this session"
-        anchor, halign = PlotTheme.annotation_anchor(
-            drawn_rules(ax_s2),
-            min_sess_h,
-            max_sess_h,
-            PlotTheme.annotation_fraction(style, lost_text);
-            reserved_left = window.low_latency ?
-                            PlotTheme.ANNOTATION_EDGE_INSET +
-                            PlotTheme.annotation_width(style, period_note) : 0.0,
-        )
-        text!(
-            ax_s2,
-            anchor,
-            0.985,
-            text = lost_text,
-            space = :relative,
-            align = (halign, :top),
-            fontsize = style.fontsize_annotation,
-            color = PlotTheme.COLOR_LOST,
-        )
-    end
-
-    if window.low_latency
-        text!(
-            ax_s2,
-            0.015,
-            0.985,
-            text = period_note,
-            space = :relative,
-            align = (:left, :top),
-            fontsize = style.fontsize_annotation,
         )
     end
 
@@ -1666,6 +1842,10 @@ function session_figure(
     linkxaxes!(ax_s1, ax_s2)
 
     PlotTheme.size_to_panels!(fig, 1 => style.panel_height, 2 => style.panel_height)
+
+    # The loss count and the note of a low-latency period are placed by their
+    # measured widths against the axis as laid out.
+    annotate_session!(ax_s2, window, n_lost_sess, min_sess_h, max_sess_h; style)
 
     return fig
 end

@@ -5,10 +5,12 @@ DeepSpaceTelemetry.PlotTheme
 DeepSpaceTelemetry.PlotTheme.PlotStyle
 DeepSpaceTelemetry.PlotTheme.style_for_width
 DeepSpaceTelemetry.PlotTheme.scaled
-DeepSpaceTelemetry.PlotTheme.annotation_width
-DeepSpaceTelemetry.PlotTheme.annotation_fraction
+DeepSpaceTelemetry.PlotTheme.text_width
+DeepSpaceTelemetry.PlotTheme.annotation_share
 DeepSpaceTelemetry.PlotTheme.ANNOTATION_EDGE_INSET
+DeepSpaceTelemetry.PlotTheme.annotation_slot
 DeepSpaceTelemetry.PlotTheme.annotation_anchor
+DeepSpaceTelemetry.PlotTheme.rightmost_slot
 DeepSpaceTelemetry.PlotTheme.POWER_OF_TEN_THRESHOLD
 DeepSpaceTelemetry.PlotTheme.power_of_ten_labels
 DeepSpaceTelemetry.PlotTheme.power_of_ten_label
@@ -39,7 +41,6 @@ DeepSpaceTelemetry.PlotTheme.PANEL_HEIGHT
 DeepSpaceTelemetry.PlotTheme.STRIP_HEIGHT
 DeepSpaceTelemetry.PlotTheme.FIGURE_PADDING
 DeepSpaceTelemetry.PlotTheme.FIGURE_PADDING_RIGHT
-DeepSpaceTelemetry.PlotTheme.AXIS_WIDTH_SHARE
 DeepSpaceTelemetry.PlotTheme.FONTSIZE
 DeepSpaceTelemetry.PlotTheme.FONTSIZE_TICK
 DeepSpaceTelemetry.PlotTheme.FONTSIZE_ANNOTATION

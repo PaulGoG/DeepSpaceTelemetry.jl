@@ -16,10 +16,14 @@ using CairoMakie:
     @colorant_str,
     Fixed,
     Legend,
+    Scene,
     Theme,
+    boundingbox,
+    campixel!,
     resize_to_layout!,
     rowsize!,
     save,
+    text!,
     with_theme
 using MathTeXEngine: texfont
 
@@ -132,12 +136,6 @@ x tick on the axis frame pushes past it.
 const FIGURE_PADDING_RIGHT = 45
 
 """
-Estimated share of the figure width left to a stacked panel's axis by the y-axis
-decorations of both sides and the padding; used only by [`annotation_width`](@ref).
-"""
-const AXIS_WIDTH_SHARE = 0.84
-
-"""
     PlotStyle
 
 Lengths of one figure set, all in Makie units: `scale` relative to the
@@ -216,54 +214,57 @@ function line_advance(style::PlotStyle)
 end
 
 """
-    annotation_width(style::PlotStyle, text) -> Float64
+    text_width(text::AbstractString, fontsize::Real) -> Float64
 
-Width of the single-line annotation `text` as a fraction of the axis it sits
-in, at half an em per character (the mean advance of the text face) against
-[`AXIS_WIDTH_SHARE`](@ref) of the figure width. Independent of the scale of
-`style`. The width a block that is already placed holds
-([`annotation_anchor`](@ref), `reserved_left`).
+Width [Makie units] of the single line `text` at `fontsize` in the regular
+face of the current theme, as Makie lays it out: the extent an in-axis
+annotation of that text takes. Zero for an empty string. Must run inside the
+telemetry theme ([`figure_scope`](@ref)). A character that no font of the
+theme holds throws here, as it does when the text is drawn.
 """
-annotation_width(style::PlotStyle, text) =
-    0.5 * style.fontsize_annotation * length(string(text)) /
-    (AXIS_WIDTH_SHARE * style.width)
+function text_width(text::AbstractString, fontsize::Real)
+    isempty(text) && return 0.0
+    scene = Scene(; camera = campixel!, size = (10, 10))
+    plot = text!(scene, 0.0, 0.0; text = text, fontsize = fontsize)
+    box = boundingbox(plot, :pixel)
+    return Float64(maximum(box)[1] - minimum(box)[1])
+end
 
 """
-    annotation_fraction(style::PlotStyle, text) -> Float64
+    annotation_share(ax, text::AbstractString, fontsize::Real) -> Float64
 
-The width of the single-line annotation `text` ([`annotation_width`](@ref))
-as the share of the axis a block to be placed asks for, capped at 0.45:
-beyond that neither end of the axis is free. The `fraction` argument of
-[`annotation_anchor`](@ref).
+Width of the single-line annotation `text` ([`text_width`](@ref)) as a
+fraction of the width of the axis `ax`: the `fraction` argument of
+[`annotation_slot`](@ref) and [`annotation_anchor`](@ref). The axis is read
+as laid out, so the figure must have its final size
+([`size_to_panels!`](@ref)).
 """
-annotation_fraction(style::PlotStyle, text) = min(0.45, annotation_width(style, text))
+annotation_share(ax, text::AbstractString, fontsize::Real) =
+    text_width(text, fontsize) / ax.scene.viewport[].widths[1]
 
 """
 Relative distance between an in-axis annotation block and the axis frame at
-the end it is aligned to ([`annotation_anchor`](@ref)).
+the end it is aligned to ([`annotation_slot`](@ref)).
 """
 const ANNOTATION_EDGE_INSET = 0.015
 
 """
-    annotation_anchor(occupied, x_lo, x_hi, fraction; reserved_left = 0.0) -> Tuple{Float64,Symbol}
+    annotation_slot(occupied, x_lo, x_hi, fraction; reserved_left = 0.0) -> Union{Nothing,Tuple{Float64,Symbol}}
 
 Relative x position and horizontal alignment of an in-axis annotation block
-of relative width `fraction` ([`annotation_fraction`](@ref)) on an axis
+of relative width `fraction` ([`annotation_share`](@ref)) on an axis
 spanning `[x_lo, x_hi]`, clear of the `occupied` x positions (upright rules
-and shaded edges; those outside the axis are ignored). The block with its
-two insets ([`ANNOTATION_EDGE_INSET`](@ref)) takes the right end, else the
-left end, else the middle of the widest interval between consecutive
-positions; it stays at the right end when no interval holds it.
+and shaded edges; those outside the axis are ignored), or `nothing` when no
+place holds it. The block with its two insets
+([`ANNOTATION_EDGE_INSET`](@ref)) takes the right end, else the left end,
+else the middle of the widest interval between consecutive positions.
 `reserved_left` is the relative width at the left end of the axis that
-another block holds (a note): the left end is then no choice, and the
-intervals are those between that width and the positions to its right.
-
-```jldoctest
-julia> DeepSpaceTelemetry.PlotTheme.annotation_anchor([0.5, 9.5], 0.0, 10.0, 0.2)
-(0.5, :center)
-```
+another block holds (a note): the left end is then no choice, and the edge
+of that width counts as the first position, whatever stands under the other
+block, so the right end is free only when that edge leaves it so. An axis of
+zero span holds no positions, and the block takes its right end.
 """
-function annotation_anchor(
+function annotation_slot(
     occupied,
     x_lo::Real,
     x_hi::Real,
@@ -275,12 +276,13 @@ function annotation_anchor(
     span > 0 || return right
     positions = sort!(Float64[(x - x_lo) / span for x in occupied if x_lo <= x <= x_hi])
     needed = fraction + 2 * ANNOTATION_EDGE_INSET
-    any(p -> p > 1 - needed, positions) || return right
     if reserved_left > 0
         # The edge of the reserved width is the first position; what lies
         # under it is the other block's concern.
         positions = [Float64(reserved_left); filter(p -> p > reserved_left, positions)]
-    else
+    end
+    any(p -> p > 1 - needed, positions) || return right
+    if !(reserved_left > 0)
         any(p -> p < needed, positions) || return (ANNOTATION_EDGE_INSET, :left)
     end
     widest, center = 0.0, 0.0
@@ -290,7 +292,63 @@ function annotation_anchor(
             widest, center = width, (positions[i] + positions[i-1]) / 2
         end
     end
-    return widest >= needed ? (center, :center) : right
+    return widest >= needed ? (center, :center) : nothing
+end
+
+"""
+    annotation_anchor(occupied, x_lo, x_hi, fraction; reserved_left = 0.0) -> Tuple{Float64,Symbol}
+
+The place [`annotation_slot`](@ref) finds for an in-axis annotation block,
+and the right end of the axis where it finds none: the block then stands
+across what is drawn there.
+
+```jldoctest
+julia> DeepSpaceTelemetry.PlotTheme.annotation_anchor([0.5, 9.5], 0.0, 10.0, 0.2)
+(0.5, :center)
+```
+"""
+annotation_anchor(
+    occupied,
+    x_lo::Real,
+    x_hi::Real,
+    fraction::Real;
+    reserved_left::Real = 0.0,
+) = something(
+    annotation_slot(occupied, x_lo, x_hi, fraction; reserved_left),
+    (1 - ANNOTATION_EDGE_INSET, :right),
+)
+
+"""
+    rightmost_slot(occupied, x_lo, x_hi, fraction; reserved_left = 0.0) -> Union{Nothing,Float64}
+
+Relative x position of the right edge of the rightmost place that holds an
+in-axis annotation block of relative width `fraction` with its two insets
+([`ANNOTATION_EDGE_INSET`](@ref)), right of the width `reserved_left`: an
+inset inside the right end of the axis when that end is free, otherwise an
+inset left of the rightmost of the `occupied` positions whose interval to
+the position before it holds the block; the edge of the reserved width
+counts as the first position. `nothing` when no interval holds the block.
+The place of a block for which another block makes room, where
+[`annotation_slot`](@ref) centres a block between positions that stay.
+"""
+function rightmost_slot(
+    occupied,
+    x_lo::Real,
+    x_hi::Real,
+    fraction::Real;
+    reserved_left::Real = 0.0,
+)
+    span = x_hi - x_lo
+    span > 0 || return 1 - ANNOTATION_EDGE_INSET
+    needed = fraction + 2 * ANNOTATION_EDGE_INSET
+    inner = sort!(Float64[(x - x_lo) / span for x in occupied if x_lo <= x <= x_hi])
+    # The frame closes the last interval.
+    positions = [Float64(reserved_left); filter(p -> reserved_left < p < 1, inner); 1.0]
+    for i in length(positions):-1:2
+        positions[i] - positions[i-1] >= needed &&
+            return positions[i] - ANNOTATION_EDGE_INSET
+    end
+    return nothing
 end
 
 """
