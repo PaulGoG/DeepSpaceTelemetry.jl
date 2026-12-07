@@ -175,8 +175,10 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     isfile(resolved) || TelemetryCore.config_error(
         "[CONFIG] External data source specified but file not found at: $resolved",
     )
+    # Padding around the column names is dropped, as the validation of the
+    # header drops it (`TelemetryCore.csv_header`).
     df = try
-        CSV.read(resolved, DataFrame)
+        CSV.read(resolved, DataFrame; stripwhitespace = true)
     catch e
         TelemetryCore.config_error(
             "[CONFIG] Failed to parse external data CSV at $resolved: $(sprint(showerror, e))",

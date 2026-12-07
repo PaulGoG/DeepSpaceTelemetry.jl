@@ -30,7 +30,7 @@ end
 
 The column names of a CSV file from its first line: a byte-order mark
 dropped, split on commas, surrounding whitespace and double quotes removed.
-Empty for an empty file.
+Empty when the first line is empty.
 """
 function csv_header(path::AbstractString)
     line = lstrip(readline(path), '\ufeff')
@@ -41,22 +41,32 @@ end
 """
     read_schedule_csv(path::AbstractString) -> DataFrame
 
-The table of a contact-schedule CSV (`contacts.schedule_csv`), its `Start`
-column as text whatever the form of the cells, so that the instants are
-parsed, and reported when they do not parse, by one function
-([`parsed_datetime`](@ref)). The header may be quoted, padded with spaces
-after its commas, or preceded by a byte-order mark
-([`csv_header`](@ref)). The columns are not checked here.
+The table of a contact-schedule CSV (`contacts.schedule_csv`):
+comma-separated, its `Start` column as text whatever the form of the cells,
+so that the instants are parsed, and reported when they do not parse, by one
+function ([`parsed_datetime`](@ref)). The header may be quoted, padded with
+spaces, or preceded by a byte-order mark. A file that cannot be read as such
+a table, one with a row of more or fewer fields than its header among them,
+is a `[CONFIG]` error. The columns and the number of rows are not checked
+here.
 """
 function read_schedule_csv(path::AbstractString)
-    return "Start" in csv_header(path) ?
-           CSV.read(
-        path,
-        DataFrame;
-        types = Dict(:Start => String),
-        stringtype = String,
-        stripwhitespace = true,
-    ) : CSV.read(path, DataFrame; stringtype = String, stripwhitespace = true)
+    return try
+        CSV.read(
+            path,
+            DataFrame;
+            delim = ',',
+            types = Dict(:Start => String),
+            validate = false,
+            stringtype = String,
+            stripwhitespace = true,
+            on_error = :error,
+        )
+    catch e
+        config_error(
+            "[CONFIG] contacts.schedule_csv cannot be read as a comma-separated table ($path): $(first(split(sprint(showerror, e), '\n')))",
+        )
+    end
 end
 
 """
@@ -1855,9 +1865,17 @@ end
     hours_period(hours::Float64) -> Millisecond
 
 The `Millisecond` period of a duration given in hours, rounded to the
-millisecond (contact-window and low-latency-period lengths).
+millisecond (contact-window and low-latency-period lengths). A duration of
+2⁵³ ms or more, beyond which Float64 no longer counts the milliseconds, is a
+`[CONFIG]` error.
 """
-hours_period(hours::Float64) = Millisecond(round(Int, MS_PER_HOUR * hours))
+function hours_period(hours::Float64)
+    ms = MS_PER_HOUR * hours
+    abs(ms) < maxintfloat(Float64) || config_error(
+        "[CONFIG] A duration of $hours h cannot be held on the millisecond grid (2⁵³ ms at most).",
+    )
+    return Millisecond(round(Int, ms))
+end
 
 """
     schedule_csv_path(name::AbstractString) -> String
@@ -1957,6 +1975,11 @@ function contacts_settings(cfg::AbstractDict)
             hasproperty(df, Symbol(col)) ||
                 config_error("[CONFIG] contacts.schedule_csv lacks the column $col.")
         end
+        # An empty pass list is how the model says "no schedule": a file
+        # without rows would run the daily window unannounced.
+        isempty(df) && config_error(
+            "[CONFIG] contacts.schedule_csv holds no pass ($path): a schedule needs at least one row. Without the key the daily contact window applies.",
+        )
         for (i, r) in enumerate(eachrow(df))
             start = parsed_datetime(r.Start, "contacts.schedule_csv row $i Start")
             hours = checked_number(
