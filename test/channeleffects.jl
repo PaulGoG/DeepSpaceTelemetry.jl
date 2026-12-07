@@ -698,6 +698,80 @@ end
     done = ChannelEffects.transfer_completion(link, at(T - 2520), W, far; segments)
     @test segments == [(at(T - 2520), opening + Hour(8)), (opening + Day(1), done)]
     @test abs((done - (opening + Day(1) + Second(1800))).value) <= 2
+
+    # Exact references near the end of the pass: F in BigFloat (256 bits),
+    # the work rounded to Float64 once, and the root of F for that work by
+    # bisection. Up to 1 s before the end the instants lie within 1 ms of the
+    # exact ones, whatever the length of the transfer: from 42 min, 4 h and
+    # 8 h before the end. Closer to the end one unit in the last place of a
+    # work of hours (1.8·10⁻¹² s) is worth more than the grid: 0.6 ms at
+    # 0.5 s and 1.7 ms at 0.3 s, and the instants are held to two such units.
+    setprecision(BigFloat, 256) do
+        Fb(s) = big(s) / 2 - big(T) / (4 * big(π)) * sin(2 * big(π) * big(s) / big(T))
+        # The exact completion [ms after the opening] of the work W from s0.
+        function exact_ms(s0, W)
+            target = Fb(s0) + big(W)
+            lo, hi = big(s0), big(T)
+            for _ in 1:300
+                mid = (lo + hi) / 2
+                Fb(mid) < target ? (lo = mid) : (hi = mid)
+            end
+            return 1000 * hi
+        end
+        function error_ms(s0, u)
+            W = Float64(Fb(big(T) - big(u)) - Fb(s0))
+            done = ChannelEffects.transfer_completion(link, at(s0), W, far)
+            return Float64(abs(big((done - opening).value) - exact_ms(s0, W)))
+        end
+        for s0 in (T - 2520, T / 2, 0.0), u in (10.0, 5.0, 3.0, 2.0, 1.5, 1.2, 1.0)
+            @test error_ms(s0, u) <= 1.0
+        end
+        for s0 in (T / 2, 0.0), (u, bound_ms) in ((0.5, 2.0), (0.3, 4.0))
+            @test error_ms(s0, u) <= bound_ms
+        end
+        @test error_ms(T - 2520, 0.5) <= 1.0
+        @test error_ms(T - 2520, 0.3) <= 1.0
+    end
+
+    # Two overlapping disruption events on a flat pass: A from 10:00, full
+    # effect of severity 0.5 for one hour, recovery to 13:00; B from 10:30,
+    # blackout to 11:00, recovery to 12:00. From 11:00 the capacity is the
+    # lower of s (B) and 0.5 + s/4 (A), s in hours: they cross at 11:40,
+    # inside a piece. The integral over the hour is 2/9 + 1/6 + 5/72 h =
+    # 1650 s; 450 s complete at 11:30, 800 s at the kink, 1128 s at 11:48
+    # and 1650 s at 12:00. No quadrature warning.
+    flat = TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "flat")
+    crossing = ChannelEffects.LinkModel(
+        flat,
+        ChannelEffects.DisruptionTimeline([
+            ChannelEffects.DisruptionEvent(
+                "probe",
+                "A",
+                day + Hour(10),
+                day + Hour(11),
+                day + Hour(13),
+                0.5,
+                1.0,
+            ),
+            ChannelEffects.DisruptionEvent(
+                "probe",
+                "B",
+                day + Hour(10) + Minute(30),
+                day + Hour(11),
+                day + Hour(12),
+                1.0,
+                1.0,
+            ),
+        ]),
+    )
+    @test_logs min_level = Logging.Warn begin
+        @test ChannelEffects.capacity_integral(crossing, day + Hour(11), day + Hour(12)) ≈
+              1650.0 atol = 1e-8
+        for (work, minutes) in ((450.0, 30), (800.0, 40), (1128.0, 48), (1650.0, 60))
+            done = ChannelEffects.transfer_completion(crossing, day + Hour(11), work, far)
+            @test abs((done - (day + Hour(11) + Minute(minutes))).value) <= 1
+        end
+    end
 end
 
 @testset "Narrow profile features and window precedence at midnight" begin
@@ -835,4 +909,30 @@ end
         )
     end
     @test issorted(instants)
+
+    # The order at the millisecond boundary: works whose exact instants lie
+    # 1 µs apart on both sides of a half millisecond, 10 s before the end of
+    # the pass and at its middle, complete in order, each on one of the two
+    # grid instants around the boundary. Closer to the end the rounding of
+    # the work, about 10⁻¹⁴ s, is worth more than 1 µs of time (at 1 s before
+    # the end), and two such works can complete one millisecond apart in the
+    # reverse order.
+    setprecision(BigFloat, 256) do
+        Fb(s) = big(s) / 2 - big(T) / (4 * big(π)) * sin(2 * big(π) * big(s) / big(T))
+        opening = DateTime(2035, 1, 1, 8)
+        for (s0, before_end) in ((T - 2520, 10.0005), (0.0, T / 2 + 0.0005))
+            from = opening + Millisecond(round(Int, 1000 * s0))
+            ordered = Int[]
+            for j in 200:-1:-200
+                δ = big(before_end) + j / big(10)^6
+                W = Float64(Fb(big(T) - δ) - Fb(s0))
+                done =
+                    ChannelEffects.transfer_completion(link, from, W, DateTime(2035, 2, 1))
+                push!(ordered, (done - opening).value)
+            end
+            @test issorted(ordered)
+            lower = floor(Int, 1000 * (T - before_end) + 0.25)
+            @test extrema(ordered) == (lower, lower + 1)
+        end
+    end
 end
