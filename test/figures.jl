@@ -256,10 +256,21 @@ end
           nothing
     @test PlotTheme.rightmost_slot([-5.0, 20.0], 0.0, 10.0, 0.2) ≈ 0.985
     @test PlotTheme.rightmost_slot([1.0], 0.0, 0.0, 0.2) ≈ 0.985
+    # A rule under the reserved width opens no interval: counted, the rule at
+    # 30 % would give the block the interval up to the rule at 55 %, over the
+    # other block that ends at 40 %.
+    @test PlotTheme.rightmost_slot(
+        [3.0, 5.5, 7.0, 8.5],
+        0.0,
+        10.0,
+        0.2;
+        reserved_left = 0.4,
+    ) === nothing
     # Widths are measured in the face of the theme, not counted. The
     # reference widths were read from rendered figures at the annotation
-    # size of the standard layout, 21 units; capitals are 13 % wider than
-    # half an em a character, lower case 5 to 16 % narrower.
+    # size of the standard layout, 21 units: against half an em a character
+    # the note in capitals is 8 % wider, the texts in lower case 8 to 20 %
+    # narrower.
     PlotTheme.figure_scope() do
         size = full.fontsize_annotation
         @test size == 21
@@ -516,6 +527,10 @@ end
     # No interval holds the loss label: it stands at the right end, across
     # the rule, and the note stays whole.
     @test place([4.0, 5.5, 7.0, 8.5], period("probe"), 2) ==
+          (; note = whole, label = (; text = lost, x = 0.985, align = :right))
+    # The same with one more rule at 10 %, under the note: it opens no
+    # interval, and the loss label is not set on the note.
+    @test place([1.0, 4.0, 5.5, 7.0, 8.5], period("probe"), 2) ==
           (; note = whole, label = (; text = lost, x = 0.985, align = :right))
     # Without losses the note is cut to the axis: with characters of 1/120
     # of the axis, 79 of the 90 of this label.
@@ -1090,6 +1105,30 @@ end
     # The beginning of the period label that a cut note keeps.
     kept_label(note) =
         String(chopsuffix(chopprefix(note, "Low-latency period ("), "…), capacity 50 %"))
+    # The ink of the loss label: the columns of the figure rendered at twice
+    # its size that hold pixels of the loss colour in the band of the in-axis
+    # texts of the lower panel, as shares of the axis width. The pins of the
+    # lost batches stand below that band.
+    function label_ink(fig)
+        scale = 2
+        image = Makie.colorbuffer(fig; px_per_unit = scale)
+        viewport = lower_panel(fig).scene.viewport[]
+        ox, oy = viewport.origin
+        w, h = viewport.widths
+        top = size(image, 1)
+        rows = (top-round(Int, scale*(oy+0.995*h))+1):(top-round(Int, scale*(oy+0.91*h)))
+        cols = (round(Int, scale*ox)+1):round(Int, scale*(ox+w))
+        target = Makie.RGBf(Makie.to_color(PlotTheme.COLOR_LOST))
+        near(pixel) = begin
+            q = Makie.RGBf(pixel)
+            abs(q.r - target.r) + abs(q.g - target.g) + abs(q.b - target.b) < 0.45
+        end
+        inked = [c for c in cols if any(r -> near(image[r, c]), rows)]
+        return (
+            (first(inked) - 1 - scale * ox) / (scale * w),
+            (last(inked) - scale * ox) / (scale * w),
+        )
+    end
 
     # Halted at 06:20, with three things declared for after the stop: a
     # marker at 06:22, a blackout from 06:22, and the end, at 06:24, of a
@@ -1551,6 +1590,12 @@ end
                 @test label[2] ≈ label_box[2] atol = 0.005
                 @test label[1] - note[2] >= 0.015 - drawn.half_pixel
                 @test 17 / 20 - label[2] >= 0.015 - drawn.half_pixel
+                # The ink lies in the box the layout reports: within one unit
+                # outside it and four inside, the side bearings of the glyphs.
+                ink = label_ink(fig)
+                unit = 2 * drawn.half_pixel
+                @test -unit <= ink[1] - label[1] <= 4 * unit
+                @test -unit <= label[2] - ink[2] <= 4 * unit
             end
         end
     end
@@ -1584,6 +1629,12 @@ end
                 @test note[1] ≈ 0.015 atol = 0.002
                 @test label[2] ≈ 0.835 atol = 0.002
                 @test label[1] - note[2] >= 0.015 - drawn.half_pixel
+                ink = label_ink(fig)
+                unit = 2 * drawn.half_pixel
+                @test -unit <= ink[1] - label[1] <= 4 * unit
+                @test -unit <= label[2] - ink[2] <= 4 * unit
+                # No ink of the loss colour at the rule or right of it.
+                @test ink[2] <= 17 / 20 - 0.015 + unit
             end
         end
     end
@@ -1649,15 +1700,20 @@ end
         fixture(dir, [(0, 5), (10, 7), (15, 7), (50, 9), (120, 11)]; wall_seconds = 180.0)
         ctx, _ = context(dir)
         PlotTheme.figure_scope() do
-            for (stop_minute, labels, minutes) in (
-                (25, ["06:05", "06:10", "06:15", "06:20", "06:25"], [5, 10, 15, 20, 25]),
-                (55, ["06:15", "06:30", "06:45"], [15, 30, 45]),
-                (125, ["06:00", "07:00", "08:00"], [0, 60, 120]),
+            for (stop_minute, labels, minutes, in_view) in (
+                (25, ["06:05", "06:10", "06:15", "06:20", "06:25"], [5, 10, 15, 20, 25], 5),
+                (55, ["06:15", "06:30", "06:45"], [15, 30, 45], 3),
+                (125, ["06:00", "07:00", "08:00"], [0, 60, 120], 2),
             )
                 fig = MissionFigures.session_figure(ctx, window(5, stop_minute))
                 values, shown = lower_panel(fig).xticks[]
                 @test shown == labels
                 @test values ≈ minutes ./ 60
+                # The ticks that lie on the axis: the whole hours of the last
+                # window begin before it.
+                limits = lower_panel(fig).finallimits[]
+                lo, hi = limits.origin[1], limits.origin[1] + limits.widths[1]
+                @test count(v -> lo - 1e-9 <= v <= hi + 1e-9, values) == in_view
             end
         end
     end
