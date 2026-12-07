@@ -353,17 +353,28 @@ cut short, counts as absent.
 A settlement of a run that is alive, forced or made from where its
 supervisor is not seen, closes the directory as `RUN_ABORTED` while the run
 goes on, and adds its rows to the hole feed. Since 3.6.1 the supervisor
-takes the directory back when its mission phase ends: it withdraws the
+reclaims the directory when its mission phase ends: it withdraws the
 sentinel, writes `RUN_ACTIVE` again under its own record, post-processes the
 run as it ended it, and names the settlement in `supervisor.log`
-("A settlement took this directory while its run was alive"); a settlement
-that is still at work then leaves the directory to the supervisor. The
-tables are those of the run. The rows of the settlement stay in the hole
-feed and its tables stay as copies under names ending in `#1`, so such a run
-is repeated where a consumer reads the feed. In 3.6.0 the supervisor
-post-processed under the settlement's `RUN_ABORTED` and removed it
-afterwards: the directory ended with `RUN_COMPLETE` alone over tables that
-took the last instant of the record for the end of the run.
+("A settlement took this directory while its run was alive"). A settlement
+of another process that is still at work then finds the supervisor's record
+in `RUN_ACTIVE` and leaves the directory to it, and one that starts while
+the supervisor writes its record into `RUN_POSTPROCESSING` refuses. The
+tables are then those of the run. The rows of the settlement stay in the
+hole feed, its tables stay as copies under names ending in `#1`, and a
+consumer that acted on the `RUN_ABORTED` while it stood has read a record
+cut short: such a run is repeated where a consumer follows it. The
+hand-over is made of file operations without a lock, and three cases lie
+outside it. A settlement made in the process of the supervisor itself
+carries the same record and is not told apart. A settlement whose judgment
+falls within the same milliseconds as the end of the mission phase can still
+take the directory, and the supervisor then writes the tables of an
+interrupted run under `RUN_COMPLETE`, as in 3.6.0. And what the supervisor
+does not write itself, the figures of a run started without them, stays
+that of the settlement. In 3.6.0 the supervisor post-processed under the
+settlement's `RUN_ABORTED` in every case and removed it afterwards: the
+directory ended with `RUN_COMPLETE` alone over tables that took the last
+instant of the record for the end of the run.
 
 ## Component Outages & Generation Gaps
 
@@ -489,9 +500,9 @@ grid positions as well: `seg_<id>.csv` opens at
 run and a gap skips the identifiers of the segments it suppresses. The
 mapping is row-exact, `sample_rate × segment_duration_sec` being an
 integer: since 3.5.0 validation refuses a configuration whose product is
-not one (to 10⁻⁹, or to two units in the last place of the product from
-2²² samples per segment on, at most a quarter of a sample; a segment holds
-fewer than 2⁵³ samples). A run made
+not one (to 10⁻⁹; since 3.6.0 to two units in the last place of the
+product from 2²² samples per segment on, at most a quarter of a sample;
+since 3.6.1 a segment holds fewer than 2⁵² samples). A run made
 before 3.5.0 with such a product holds rounded segments, whose rows remain
 consecutive and disjoint, with
 `payload_row = (id − 1) · round(sample_rate × segment_duration_sec) + 1`.
