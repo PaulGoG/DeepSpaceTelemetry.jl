@@ -1055,38 +1055,51 @@ function remove_heartbeats(run_dir::String)
     return nothing
 end
 
-# Whether RUN_ACTIVE of `run_dir` names a process other than this one. An
-# absent, empty or unreadable sentinel names none.
-function held_by_another(run_dir::String)
+# Whether RUN_ACTIVE of `run_dir` names a process other than the one that
+# wrote `record` (owner_record), by default this process under the name its
+# host has now. A process passes the record it wrote, so that a host renamed
+# since then does not make it a stranger to its own directory. An absent,
+# empty or unreadable sentinel names none.
+function held_by_another(run_dir::String, record::AbstractString = owner_record())
     owner = run_owner(run_dir)
-    return owner !== nothing && !(owner.host == gethostname() && owner.pid == getpid())
+    owner === nothing && return false
+    mine = TOML.parse(record)
+    return !(owner.host == mine["host"] && owner.pid == mine["pid"])
 end
 
 """
-    reclaim_run!(run_dir::String)
+    reclaim_run!(run_dir::String, record::AbstractString = owner_record())
 
 The sentinels of a run directory when the mission phase of its supervisor
-ends: the supervisor's record in `RUN_POSTPROCESSING`
-([`owner_record`](@ref)), the statement, by the process that ran it, that
-the driver returned. A terminal sentinel found there was placed by a
-settlement that took the run for dead ([`complete_run`](@ref) with `force`,
-or from where this process is not seen). Under `RUN_ABORTED` the
-post-processing would end the run at the last instant of its record
-(`Metrology.run_end`), so the sentinel is withdrawn, `RUN_ACTIVE` is written
-again under this process, and a warning names the event in the supervisor
-log. The same is done when `RUN_ACTIVE` names another process: a settlement
-holds the directory, and leaves it when it ends
-([`finish_settlement!`](@ref)). The rows that the settlement added to the
-hole feed remain, and its tables are kept as `#1` copies.
+ends. `record` is the owner record the supervisor wrote into `RUN_ACTIVE`
+when it took the directory ([`owner_record`](@ref)); it goes into
+`RUN_POSTPROCESSING`, the statement, by the process that ran it, that the
+driver returned. A terminal sentinel found there was placed by a settlement
+that took the run for dead ([`complete_run`](@ref) with `force`, or from
+where this process is not seen). Under `RUN_ABORTED` the post-processing
+would end the run at the last instant of its record (`Metrology.run_end`),
+so the sentinel is withdrawn, `RUN_ACTIVE` is written again under the
+supervisor's record, and a warning names the event in the supervisor log;
+the tables of the settlement are kept as `#1` copies. Where no terminal
+sentinel stands but `RUN_ACTIVE` names another process, a settlement holds
+the directory: `RUN_ACTIVE` is written again, with a warning, and the
+settlement leaves the directory when it ends ([`finish_settlement!`](@ref)).
+The rows a settlement added to the hole feed remain in either case.
 """
-function reclaim_run!(run_dir::String)
+function reclaim_run!(run_dir::String, record::AbstractString = owner_record())
     sentinel(name) = joinpath(run_dir, name)
-    write(sentinel("RUN_POSTPROCESSING"), owner_record())
+    write(sentinel("RUN_POSTPROCESSING"), record)
     settled = filter(name -> isfile(sentinel(name)), ["RUN_ABORTED", "RUN_COMPLETE"])
-    (isempty(settled) && !held_by_another(run_dir)) && return nothing
-    @warn "[RUN] A settlement took this directory while its run was alive (complete_run with force, or from where this process is not seen). Its terminal sentinel is withdrawn and the run is post-processed as the supervisor ended it. The rows the settlement added to the hole feed remain, and its tables are kept as #1 copies." withdrawn =
-        isempty(settled) ? "none" : join(settled, ", ")
-    write(sentinel("RUN_ACTIVE"), owner_record())
+    held = held_by_another(run_dir, record)
+    (isempty(settled) && !held) && return nothing
+    if isempty(settled)
+        @warn "[RUN] A settlement holds this directory while its run is alive (complete_run with force, or from where this process is not seen): RUN_ACTIVE named another process. It is written again under the supervisor, and the run is post-processed as the supervisor ended it. The rows the settlement adds to the hole feed remain." owner =
+            run_owner(run_dir)
+    else
+        @warn "[RUN] A settlement took this directory while its run was alive (complete_run with force, or from where this process is not seen). Its terminal sentinel is withdrawn and the run is post-processed as the supervisor ended it. The rows the settlement added to the hole feed remain, and its tables are kept as #1 copies." withdrawn =
+            join(settled, ", ")
+    end
+    write(sentinel("RUN_ACTIVE"), record)
     foreach(name -> rm(sentinel(name); force = true), settled)
     return nothing
 end
@@ -1112,37 +1125,44 @@ function finish_supervised!(run_dir::String, completed::Bool)
 end
 
 """
-    finish_settlement!(run_dir::String, ended::Bool)
+    finish_settlement!(run_dir::String, ended::Bool, record::AbstractString = owner_record()) -> Symbol
 
 The sentinels [`complete_run`](@ref) leaves: `RUN_COMPLETE` when the
 mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
-`RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. A
-settlement never removes the other terminal sentinel: when that one stands,
-a supervisor ended meanwhile, which a settlement of a live run allows (a
-forced one, or one of a run that was silent for the idle time and whose
-owner the caller cannot see: another host, another process namespace, a
-sentinel of an earlier release), and the settlement withdraws its own.
-With [`finish_supervised!`](@ref) this leaves the supervisor's sentinel
-alone in whatever order the two finalizers interleave. A settlement acts
-only while `RUN_ACTIVE` does not name another process: where a supervisor
-that reached the end of its mission phase ([`reclaim_run!`](@ref)), or a
-second settlement, has written its own record meanwhile, the directory is
-left to that process as it stands, with a warning.
+`RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. Returns
+`:settled`. A settlement never removes the other terminal sentinel: when
+that one stands, a supervisor ended meanwhile, which a settlement of a live
+run allows (a forced one, or one of a run that was silent for the idle time
+and whose owner the caller cannot see: another host, another process
+namespace, a sentinel of an earlier release), and the settlement withdraws
+its own and returns `:withdrawn`. With [`finish_supervised!`](@ref) this
+leaves the supervisor's sentinel alone in whatever order the two finalizers
+interleave. A settlement acts only while `RUN_ACTIVE` does not name a
+process other than the one that wrote `record`, the owner record the
+settlement wrote when it took the directory: where a supervisor that reached
+the end of its mission phase ([`reclaim_run!`](@ref)), or a second
+settlement, has written its own record meanwhile, the directory is left to
+that process as it stands, with a warning, and `:left` is returned.
 """
-function finish_settlement!(run_dir::String, ended::Bool)
+function finish_settlement!(
+    run_dir::String,
+    ended::Bool,
+    record::AbstractString = owner_record(),
+)
     sentinel(name) = joinpath(run_dir, name)
-    if held_by_another(run_dir)
+    if held_by_another(run_dir, record)
         @warn "[RUN] Another process took the directory during the settlement: it is left to that process, without a sentinel of the settlement." owner =
             run_owner(run_dir)
-        return nothing
+        return :left
     end
     mine, other = ended ? ("RUN_COMPLETE", "RUN_ABORTED") : ("RUN_ABORTED", "RUN_COMPLETE")
     touch(sentinel(mine))
-    isfile(sentinel(other)) && rm(sentinel(mine), force = true)
+    withdrawn = isfile(sentinel(other))
+    withdrawn && rm(sentinel(mine), force = true)
     rm(sentinel("RUN_ACTIVE"), force = true)
     rm(sentinel("RUN_POSTPROCESSING"), force = true)
     remove_heartbeats(run_dir)
-    return nothing
+    return withdrawn ? :withdrawn : :settled
 end
 
 """
@@ -1277,8 +1297,18 @@ settlement of a run that is alive adds its rows to the hole feed of that run
 and closes its directory, as `RUN_ABORTED` when the run is in its mission
 phase. The supervisor of that run withdraws the sentinel when its mission
 phase ends, post-processes the run as it ended it and names the settlement in
-its log ([`reclaim_run!`](@ref)); the rows in the hole feed stay, so a run
-that was settled while alive is repeated where a consumer reads that feed. The
+its log ([`reclaim_run!`](@ref)); the rows in the hole feed stay, and a
+consumer that acted on the `RUN_ABORTED` while it stood has read a record cut
+short, so a run that was settled while alive is repeated where a consumer
+follows it. This hand-over is made of file operations without a lock and has
+its limits. A settlement made in the process of the supervisor itself carries
+the same record and is not told apart from it. A settlement whose judgment
+and the end of the mission phase fall within the same milliseconds can still
+take the directory, and the supervisor then writes the tables of an
+interrupted run. What the supervisor does not write itself, the figures of a
+run started without them, stays that of the settlement. A settlement refuses
+a directory whose supervisor wrote its record into `RUN_POSTPROCESSING` while
+the directory was judged. The
 snapshot of the run is read before anything is judged or written, and the
 end of the mission phase is judged before anything is written, so a
 directory whose snapshot cannot be read, or whose profile cannot be read
@@ -1370,9 +1400,20 @@ function complete_run(
     returned = isfile(marker) && filesize(marker) > 0
     driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
     ended = !driver_killed && (isfile(marker) || mission_ended(run_dir, anchor))
+    # A supervisor that reached the end of its mission phase while the
+    # directory was judged has written its record into the marker: the run
+    # is alive, and nothing has been written here yet.
+    if !returned && isfile(marker) && filesize(marker) > 0
+        throw(
+            ArgumentError(
+                "[RUN] The supervisor of $run_id ended its mission phase while the directory was judged: the run is alive.",
+            ),
+        )
+    end
     # The directory is this process's from here on, so that a second
     # settlement finds a living owner.
-    write(sentinel("RUN_ACTIVE"), owner_record())
+    record = owner_record()
+    write(sentinel("RUN_ACTIVE"), record)
     if ended
         touch(marker)
     else
@@ -1381,16 +1422,18 @@ function complete_run(
     with_supervisor_log(run_dir, plan.retention.log_rotate_bytes; append = true) do
         @info "[RUN] Completing a stranded run: post-processing from the data on disk." run_id mission_phase =
             ended ? "ended" : "interrupted"
+        outcome = :left
         try
             post_process!(plan, run_dir; orig_stdout = orig_stdout)
         finally
-            finish_settlement!(run_dir, ended)
+            outcome = finish_settlement!(run_dir, ended, record)
         end
         # A settlement that left the directory to another process has said so.
-        left = held_by_another(run_dir)
-        if ended && !left
+        if outcome === :withdrawn
+            @warn "[RUN] The supervisor of this run ended while the directory was settled: its terminal sentinel stands, and the settlement has withdrawn its own."
+        elseif outcome === :settled && ended
             @info "[RUN] Settled as RUN_COMPLETE."
-        elseif !left
+        elseif outcome === :settled
             @warn "[RUN] The mission phase did not end: settled as RUN_ABORTED." evidence =
                 driver_killed ? "a heartbeat file left by the driver" :
                 "the record stops before the horizon"
@@ -1496,7 +1539,7 @@ function print_banner(io::IO, plan::MissionPlan, run_dir::String)
 end
 
 """
-    execute_mission!(plan, run_dir, orig_stdout; figures = true)
+    execute_mission!(plan, run_dir, orig_stdout; figures = true, owner = owner_record())
 
 The mission proper inside an existing run directory: fresh component logs,
 the sequential pre-population of the onboard buffer, the mission phase on
@@ -1508,13 +1551,15 @@ persisted anchor, and the cooperative component tasks driven on this thread
 ([`supervise_ticks!`](@ref)), with the heartbeat files `emitter_alive` and
 `receiver_alive`. Writes the supervisor's record into `RUN_POSTPROCESSING`
 at the end of the mission phase ([`reclaim_run!`](@ref)); the other
-lifecycle sentinels belong to [`run_mission`](@ref), its caller.
+lifecycle sentinels belong to [`run_mission`](@ref), its caller. `owner` is
+the record that caller wrote into `RUN_ACTIVE`.
 """
 function execute_mission!(
     plan::MissionPlan,
     run_dir::String,
     orig_stdout::IO;
     figures::Bool = true,
+    owner::AbstractString = owner_record(),
 )
     emitter_log = joinpath(run_dir, "emitter.log")
     receiver_log = joinpath(run_dir, "receiver.log")
@@ -1608,7 +1653,7 @@ function execute_mission!(
     # products are written from here on.
     # The marker carries the supervisor's record: the statement, by the
     # process that ran it, that the driver returned.
-    reclaim_run!(run_dir)
+    reclaim_run!(run_dir, owner)
     post_process!(plan, run_dir; orig_stdout = orig_stdout, figures = figures)
     println(orig_stdout, "\n=== MISSION COMPLETE ===")
     println(orig_stdout, "Results saved in: $run_dir")
@@ -1661,11 +1706,12 @@ function run_mission(
     )
     rm(joinpath(run_dir, "RUN_COMPLETE"), force = true)
     rm(joinpath(run_dir, "RUN_POSTPROCESSING"), force = true)
-    write(joinpath(run_dir, "RUN_ACTIVE"), owner_record())
+    record = owner_record()
+    write(joinpath(run_dir, "RUN_ACTIVE"), record)
     completed = false
     try
         with_supervisor_log(run_dir, plan.retention.log_rotate_bytes) do
-            execute_mission!(plan, run_dir, orig_stdout; figures = figures)
+            execute_mission!(plan, run_dir, orig_stdout; figures = figures, owner = record)
         end
         completed = true
     finally

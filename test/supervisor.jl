@@ -1,5 +1,22 @@
 # Supervisor: file loggers, supervision policies, the headless mission, the scenario library.
 
+# A stream that writes `record` into the file `path` when it is first written
+# to: another process taking a run directory while a settlement, which
+# prints its stages to this stream, post-processes it.
+mutable struct TakingStream <: IO
+    path::String
+    record::String
+    taken::Bool
+end
+
+function seize!(io::TakingStream)
+    io.taken || write(io.path, io.record)
+    io.taken = true
+    return nothing
+end
+Base.unsafe_write(io::TakingStream, ::Ptr{UInt8}, n::UInt) = (seize!(io); n)
+Base.write(io::TakingStream, ::UInt8) = (seize!(io); 1)
+
 @testset "CleanFileLogger" begin
     mktempdir() do tmp
         path = joinpath(tmp, "component.log")
@@ -1072,6 +1089,44 @@ end
             data_root = root,
         )
         @test state() == ["RUN_ACTIVE"]
+
+        # Another process takes the directory while the settlement
+        # post-processes it: the stream the settlement prints its stages to
+        # writes a foreign record into RUN_ACTIVE. The settlement leaves the
+        # directory as it stands and says so; it reports no settled run. So
+        # for a mission phase that did not end and for one that did.
+        taken = sprint(
+            io -> TOML.print(
+                io,
+                Dict{String,Any}("host" => gethostname(), "pid" => getpid() + 1),
+            ),
+        )
+        log_path = joinpath(run_dir, "supervisor.log")
+        for (heartbeats, left) in (
+            (true, ["RUN_ACTIVE", "emitter_alive", "receiver_alive"]),
+            (false, ["RUN_ACTIVE", "RUN_POSTPROCESSING"]),
+        )
+            strand!(heartbeats = heartbeats)
+            before = filesize(log_path)
+            stream = TakingStream(joinpath(run_dir, "RUN_ACTIVE"), taken, false)
+            with_logger(NullLogger()) do
+                Supervisor.complete_run(
+                    run_id;
+                    force = true,
+                    orig_stdout = stream,
+                    data_root = root,
+                )
+            end
+            @test stream.taken
+            @test state() == left
+            @test read(joinpath(run_dir, "RUN_ACTIVE"), String) == taken
+            added = String(read(log_path)[(before+1):end])
+            @test occursin(
+                "Another process took the directory during the settlement",
+                added,
+            )
+            @test !occursin("ettled as", added)
+        end
     end
 end
 
@@ -1423,14 +1478,18 @@ end
                 Dict{String,Any}("session_figures" => false, "state_raster" => false)
             run_dir = TelemetryCore.run_directory(run_id, root)
             seen = Ref{Any}(nothing)
+            # The watcher ends with the mission: a run that never holds the
+            # rows asked for fails the assertions below instead of waiting.
+            over = Ref(false)
             watcher = @async begin
                 settle_after_rows === nothing && return
-                while !(
+                while !over[] && !(
                     isfile(joinpath(run_dir, "emitter_alive")) &&
                     profile_rows(run_dir) >= settle_after_rows
                 )
                     yield()
                 end
+                over[] && return
                 with_logger(NullLogger()) do
                     Supervisor.complete_run(
                         run_id;
@@ -1441,14 +1500,18 @@ end
                 end
                 seen[] = sentinels(run_dir)
             end
-            with_logger(NullLogger()) do
-                Supervisor.run_mission(
-                    cfg;
-                    run_id = run_id,
-                    orig_stdout = devnull,
-                    figures = false,
-                    data_root = root,
-                )
+            try
+                with_logger(NullLogger()) do
+                    Supervisor.run_mission(
+                        cfg;
+                        run_id = run_id,
+                        orig_stdout = devnull,
+                        figures = false,
+                        data_root = root,
+                    )
+                end
+            finally
+                over[] = true
             end
             wait(watcher)
             return run_dir, seen[]
@@ -1580,13 +1643,55 @@ end
             else
                 touch(joinpath(dir, placed))
             end
-            @test_logs (:warn, r"A settlement took this directory while its run was alive") Supervisor.reclaim_run!(
-                dir,
-            )
+            message =
+                placed == "RUN_ACTIVE" ?
+                r"A settlement holds this directory while its run is alive" :
+                r"A settlement took this directory while its run was alive"
+            @test_logs (:warn, message) Supervisor.reclaim_run!(dir)
             @test state(dir) == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
             @test Supervisor.run_owner(dir) == own
             @test !Metrology.interrupted(dir)
         end
+    end
+    # A process is no stranger to a directory it took under another host
+    # name: the record it wrote is the one compared, by the supervisor and by
+    # a settlement. Compared with the name the host has now, the same
+    # directory is another's.
+    renamed = record(gethostname() * "-before", getpid())
+    mktempdir() do dir
+        write(joinpath(dir, "RUN_ACTIVE"), renamed)
+        @test_logs Supervisor.reclaim_run!(dir, renamed)
+        @test state(dir) == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+        @test read(joinpath(dir, "RUN_ACTIVE"), String) == renamed
+        @test read(joinpath(dir, "RUN_POSTPROCESSING"), String) == renamed
+        @test Supervisor.finish_settlement!(dir, true, renamed) === :settled
+        @test state(dir) == ["RUN_COMPLETE"]
+    end
+    mktempdir() do dir
+        write(joinpath(dir, "RUN_ACTIVE"), renamed)
+        @test_logs (:warn, r"A settlement holds this directory") Supervisor.reclaim_run!(
+            dir,
+        )
+    end
+    # What a settlement reports of its end: settled, its sentinel withdrawn
+    # under the other one, or the directory left to another process.
+    mktempdir() do dir
+        write(joinpath(dir, "RUN_ACTIVE"), Supervisor.owner_record())
+        @test Supervisor.finish_settlement!(dir, false) === :settled
+        @test state(dir) == ["RUN_ABORTED"]
+    end
+    mktempdir() do dir
+        touch(joinpath(dir, "RUN_COMPLETE"))
+        @test Supervisor.finish_settlement!(dir, false) === :withdrawn
+        @test state(dir) == ["RUN_COMPLETE"]
+    end
+    mktempdir() do dir
+        write(joinpath(dir, "RUN_ACTIVE"), foreign)
+        left = with_logger(NullLogger()) do
+            Supervisor.finish_settlement!(dir, false)
+        end
+        @test left === :left
+        @test state(dir) == ["RUN_ACTIVE"]
     end
 
     if removal_blocked()

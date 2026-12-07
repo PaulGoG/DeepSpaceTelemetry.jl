@@ -17,4 +17,9 @@ if length(positional) != 1 || !isempty(unknown)
 end
 run_id = only(positional)
 run_dir = DeepSpaceTelemetry.Supervisor.complete_run(run_id; force = "--force" in ARGS)
-println("Run settled: ", run_dir)
+standing = filter(name -> isfile(joinpath(run_dir, name)), ("RUN_COMPLETE", "RUN_ABORTED"))
+println(
+    isempty(standing) ? "Run not settled, another process holds the directory: " :
+    "Run settled: ",
+    run_dir,
+)
