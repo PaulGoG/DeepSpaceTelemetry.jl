@@ -330,6 +330,14 @@
             @test length(warned(cursor)) == 1
             @test cursor.offset == filesize(rx_path) - ncodeunits(tail)
             @test isempty(quiet(cursor))
+            # Ended run: so is one whose event is empty, the batch named.
+            tail = "2035-01-01T06:08:00.0,LIVE_batch_2,,0"
+            write(rx_path, header * "\n" * row1 * "\n" * tail)
+            @test length(warned(ended)) == 1
+            cursor = RunAdapter.FeedCursor(ended, :arrivals)
+            @test length(warned(cursor)) == 1
+            @test cursor.offset == filesize(rx_path) - ncodeunits(tail)
+            @test isempty(quiet(cursor))
             # Ended run: a header alone, without newline, holds no row.
             write(rx_path, header)
             @test isempty(quiet(ended))
@@ -343,6 +351,12 @@
             @test holes[1].rows == 1:720
             @test holes[1].content_end == DateTime(2035, 1, 1, 6, 3)
             write(holes_path, hole_header * "\n" * hole_row * "2035-01-01T06:03")
+            holes = @test_logs (:warn, r"incomplete row") RunAdapter.declared_holes(ended)
+            @test isempty(holes)
+            # Holes feed: only the batch may be empty. A complete last line
+            # without its cause is left out.
+            causeless = "2035-01-01T06:10:00.0,,LIVE_batch_3,1,720,2035-01-01T06:00:00.0,2035-01-01T06:03:00.0"
+            write(holes_path, hole_header * "\n" * causeless)
             holes = @test_logs (:warn, r"incomplete row") RunAdapter.declared_holes(ended)
             @test isempty(holes)
             # Sentinel between two calls: the unterminated last row of an

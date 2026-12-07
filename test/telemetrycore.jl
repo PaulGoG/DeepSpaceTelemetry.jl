@@ -1125,6 +1125,128 @@ end
                   ["2035-01-01T08:00:00", "2035-01-02T09:30:00"]
         end
     end
+    # What the reader refuses, each with a [CONFIG] message that names the
+    # key: a file without rows (an empty pass list would run the daily
+    # window), a row with more or fewer fields than the header (a decimal
+    # comma), another delimiter, a header that does not name the columns, and
+    # cells that are no instant or no duration.
+    mktempdir() do dir
+        refused = (
+            ("Start,DurationHours\n", "contacts.schedule_csv holds no pass"),
+            ("Start,DurationHours", "contacts.schedule_csv holds no pass"),
+            ("", "contacts.schedule_csv lacks the column Start"),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6,5\n",
+                "contacts.schedule_csv cannot be read as a comma-separated table",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00\n",
+                "contacts.schedule_csv cannot be read as a comma-separated table",
+            ),
+            (
+                "Start;DurationHours\n2035-01-01T08:00:00;6.0\n",
+                "contacts.schedule_csv lacks the column Start",
+            ),
+            (
+                "Start\tDurationHours\n2035-01-01T08:00:00\t6.0\n",
+                "contacts.schedule_csv lacks the column Start",
+            ),
+            (
+                "\"Pass,Start\",DurationHours\n2035-01-01T08:00:00,6.0\n",
+                "contacts.schedule_csv lacks the column Start",
+            ),
+            (
+                "Start\u00a0,DurationHours\n2035-01-01T08:00:00,6.0\n",
+                "contacts.schedule_csv lacks the column Start",
+            ),
+            (
+                "Begin,DurationHours\n2035-01-01T08:00:00,6.0\n",
+                "contacts.schedule_csv lacks the column Start",
+            ),
+            (
+                "Start,Hours\n2035-01-01T08:00:00,6.0\n",
+                "contacts.schedule_csv lacks the column DurationHours",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,six\n",
+                "contacts.schedule_csv row 1 DurationHours must be a number",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,0\n",
+                "contacts.schedule_csv row 1 DurationHours must be > 0",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,1e16\n",
+                "cannot be held on the millisecond grid",
+            ),
+            (
+                "Start,DurationHours\nnoon,6.0\n",
+                "contacts.schedule_csv row 1 Start is not a parseable ISO-8601 datetime",
+            ),
+        )
+        for (i, (text, message)) in enumerate(refused)
+            path = joinpath(dir, "refused_$i.csv")
+            write(path, text)
+            cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+            err = try
+                TelemetryCore.contacts_settings(cfg)
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            @test err isa ArgumentError &&
+                  startswith(err.msg, "[CONFIG]") &&
+                  occursin(message, err.msg)
+        end
+        # A row cut by a decimal comma is refused, not read as its integer
+        # part under a warning of the parser.
+        path = joinpath(dir, "comma.csv")
+        write(path, "Start,DurationHours\n2035-01-01T08:00:00,6,5\n")
+        cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+        @test_logs min_level = Logging.Warn (@test_throws ArgumentError TelemetryCore.contacts_settings(
+            cfg,
+        ))
+        # What it reads: Windows line ends, an empty first line, an instant
+        # given as a date (midnight), a column it does not use, a duration
+        # without decimals, an empty line between rows.
+        accepted = (
+            (
+                "Start,DurationHours\r\n2035-01-01T08:00:00,6.0\r\n",
+                [(DateTime(2035, 1, 1, 8), DateTime(2035, 1, 1, 14))],
+            ),
+            (
+                "\nStart,DurationHours\n2035-01-01T08:00:00,6.0\n",
+                [(DateTime(2035, 1, 1, 8), DateTime(2035, 1, 1, 14))],
+            ),
+            (
+                "Start,DurationHours\n2035-01-01,6.0\n",
+                [(DateTime(2035, 1, 1), DateTime(2035, 1, 1, 6))],
+            ),
+            (
+                "Start,DurationHours,Station\n2035-01-01T08:00:00,6.0,DSS-35\n",
+                [(DateTime(2035, 1, 1, 8), DateTime(2035, 1, 1, 14))],
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6\n",
+                [(DateTime(2035, 1, 1, 8), DateTime(2035, 1, 1, 14))],
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6.0\n\n2035-01-02T08:00:00,4.5\n",
+                [
+                    (DateTime(2035, 1, 1, 8), DateTime(2035, 1, 1, 14)),
+                    (DateTime(2035, 1, 2, 8), DateTime(2035, 1, 2, 12, 30)),
+                ],
+            ),
+        )
+        for (i, (text, windows)) in enumerate(accepted)
+            path = joinpath(dir, "accepted_$i.csv")
+            write(path, text)
+            cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+            passes = TelemetryCore.contacts_settings(cfg).passes
+            @test [(w.start, w.stop) for w in passes] == windows
+        end
+    end
 end
 
 @testset "Arrays of tables" begin
@@ -1248,6 +1370,18 @@ end
     end
     @test grid_error(2.0^50 + 0.25, 1.0) === nothing
     @test grid_error(2.0^52 + 1.0, 1.0) === nothing
+    # From 2⁵³ samples on Float64 no longer counts the samples, and an
+    # infinite product has no count: both are refused before the grid test,
+    # with a message of their own. The largest product below 2⁵³ is an
+    # integer and passes.
+    for (rate, segment) in ((2.0^53, 1.0), (2.0^62, 4.0), (1.0e300, 1.0e9))
+        err = grid_error(rate, segment)
+        @test err isa ArgumentError
+        @test err isa ArgumentError &&
+              startswith(err.msg, "[CONFIG]") &&
+              occursin("a segment holds fewer than 2⁵³ samples", err.msg)
+    end
+    @test grid_error(prevfloat(2.0^53), 1.0) === nothing
 end
 
 @testset "Data root inside a package depot" begin
