@@ -32,7 +32,8 @@ Errors:
   - a `sample_rate × segment_duration_sec` that is not an integer to 10⁻⁹
     (to two units in the last place of the product from 2²² samples per
     segment on, at most a quarter of a sample): the payload rows would
-    leave the grid of the row tables
+    leave the grid of the row tables; and one of 2⁵² samples or more, where
+    Float64 no longer tells a product from an integer
   - `data_source = "external"` with a missing file or with an
     `external_data_columns` entry absent from its header
   - the retired keys of `REMOVED_CONFIG_KEYS`, rejected with the
@@ -186,10 +187,10 @@ function validate_config(cfg::AbstractDict)
     physics = physics_settings(cfg)
     segment_duration_sec = physics.segment_duration_sec
     n_samples = physics.sample_rate * segment_duration_sec
-    # Float64 counts every integer up to 2⁵³: from there on the grid test
-    # would pass any product, and an infinite one has no sample count.
-    n_samples < maxintfloat(Float64) || config_error(
-        "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples: a segment holds fewer than 2⁵³ samples.",
+    # From 2⁵² samples on every Float64 is an integer: the grid test could
+    # refuse nothing there, and an infinite product has no sample count.
+    n_samples < 2.0^52 || config_error(
+        "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples: a segment holds fewer than 2⁵² samples.",
     )
     # 10⁻⁹ of a sample, or two units in the last place of the product where
     # that is larger, from 2²² samples on: the product of two decimal inputs

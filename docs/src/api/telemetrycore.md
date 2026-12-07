@@ -18,6 +18,7 @@ DeepSpaceTelemetry.TelemetryCore.is_live_batch
 DeepSpaceTelemetry.TelemetryCore.is_archive_batch
 DeepSpaceTelemetry.TelemetryCore.is_batch_name
 DeepSpaceTelemetry.TelemetryCore.load_config
+DeepSpaceTelemetry.TelemetryCore.csv_column_name
 DeepSpaceTelemetry.TelemetryCore.csv_header
 DeepSpaceTelemetry.TelemetryCore.read_schedule_csv
 DeepSpaceTelemetry.TelemetryCore.load_run_config_with_source

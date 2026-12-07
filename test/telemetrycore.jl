@@ -1177,7 +1177,23 @@ end
             ),
             (
                 "Start,DurationHours\n2035-01-01T08:00:00,1e16\n",
-                "cannot be held on the millisecond grid",
+                "contacts.schedule_csv row 1 DurationHours = 1.0e16 h is beyond the millisecond grid",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,3e9\n",
+                "contacts.schedule_csv row 1 DurationHours = 3.0e9 h is beyond the millisecond grid",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T08:00:00,six\n",
+                "contacts.schedule_csv row 2 DurationHours must be a number",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T08:00:00,4.5\n2035-01-03T08:00:00,6,5\n",
+                "contacts.schedule_csv cannot be read as a comma-separated table",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-01T10:00:00,6.0\n",
+                "contact passes overlap",
             ),
             (
                 "Start,DurationHours\nnoon,6.0\n",
@@ -1246,6 +1262,36 @@ end
             passes = TelemetryCore.contacts_settings(cfg).passes
             @test [(w.start, w.stop) for w in passes] == windows
         end
+        # A duration is held to the millisecond below 2⁵³ ms, 2.5·10⁹ h: two
+        # thousand million hours are read, and three are refused by key, in a
+        # schedule file as in a pass of the configuration.
+        path = joinpath(dir, "long.csv")
+        write(path, "Start,DurationHours\n2035-01-01T08:00:00,2e9\n")
+        cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+        pass = only(TelemetryCore.contacts_settings(cfg).passes)
+        @test pass.stop - pass.start == Millisecond(7_200_000_000_000_000)
+        listed = set(
+            valid_test_cfg(),
+            "contacts",
+            "passes",
+            Any[Dict{String,Any}(
+                "start" => "2035-01-01T08:00:00",
+                "duration_hours" => 3.0e9,
+            )],
+        )
+        @test_throws "[CONFIG] contacts.passes[1].duration_hours = 3.0e9 h is beyond the millisecond grid" TelemetryCore.contacts_settings(
+            listed,
+        )
+        # An error that is not of the file is not reported as one: a path
+        # that is no file.
+        err = try
+            TelemetryCore.read_schedule_csv(dir)
+            nothing
+        catch e
+            e
+        end
+        @test err isa Exception
+        @test !(err isa ArgumentError && occursin("[CONFIG]", err.msg))
     end
 end
 
@@ -1361,27 +1407,42 @@ end
     # The allowance never reaches half a sample: from 2⁵⁰ samples on two
     # units in the last place are one half, and the bound stays at a
     # quarter. A half-integer product is refused at 2⁵⁰ and at 2⁵¹, where it
-    # is one unit from the integer; a quarter at 2⁵⁰, one unit, is accepted,
-    # and so is an integer at 2⁵².
+    # is one unit from the integer; a quarter at 2⁵⁰, one unit, is accepted.
     for product in (2.0^50 + 0.5, 2.0^51 + 0.5)
         @test product != round(product)
         err = grid_error(product, 1.0)
         @test err isa ArgumentError && occursin("is not an integer", err.msg)
     end
     @test grid_error(2.0^50 + 0.25, 1.0) === nothing
-    @test grid_error(2.0^52 + 1.0, 1.0) === nothing
-    # From 2⁵³ samples on Float64 no longer counts the samples, and an
-    # infinite product has no count: both are refused before the grid test,
-    # with a message of their own. The largest product below 2⁵³ is an
-    # integer and passes.
-    for (rate, segment) in ((2.0^53, 1.0), (2.0^62, 4.0), (1.0e300, 1.0e9))
+    # From 2⁵² samples on every Float64 is an integer and the grid test could
+    # refuse nothing, and an infinite product has no count: both are refused
+    # before the grid test, with a message of their own. 900719925474099.3 Hz
+    # on segments of 5 s is 2⁵² + 0.5 samples, which Float64 holds as 2⁵². The
+    # largest integer below 2⁵² passes.
+    for (rate, segment) in (
+        (2.0^52, 1.0),
+        (2.0^52 + 1.0, 1.0),
+        (900719925474099.3, 5.0),
+        (2.0^53, 1.0),
+        (2.0^62, 4.0),
+        (1.0e300, 1.0e9),
+    )
         err = grid_error(rate, segment)
         @test err isa ArgumentError
         @test err isa ArgumentError &&
               startswith(err.msg, "[CONFIG]") &&
-              occursin("a segment holds fewer than 2⁵³ samples", err.msg)
+              occursin("a segment holds fewer than 2⁵² samples", err.msg)
     end
-    @test grid_error(prevfloat(2.0^53), 1.0) === nothing
+    @test grid_error(2.0^52 - 1.0, 1.0) === nothing
+    # The storage estimate counts the samples of the run: beyond 2⁵³ it
+    # refuses, where it ended in an error of the conversion to an integer.
+    crowded = valid_test_cfg()
+    crowded["physics"]["sample_rate"] = 1.0e15
+    crowded["physics"]["segment_duration_sec"] = 1.0
+    crowded["simulation"]["speed_up"] = 8640.0
+    @test_throws "[CONFIG] The run would hold 8.64e19 samples" TelemetryCore.check_storage_limits(
+        crowded,
+    )
 end
 
 @testset "Data root inside a package depot" begin

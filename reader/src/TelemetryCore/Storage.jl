@@ -144,7 +144,11 @@ function estimate_artifacts(cfg::AbstractDict)
     total_sec_gen = sim_sec + downtime_days * 86_400.0
     n_segments = ceil(Int, total_sec_gen / segment_duration_sec)
     n_batches = ceil(Int, n_segments / batch_size)
-    n_points = round(Int, n_segments * segment_duration_sec * sample_rate)
+    points = n_segments * segment_duration_sec * sample_rate
+    points < maxintfloat(Float64) || config_error(
+        "[CONFIG] The run would hold $points samples, more than the storage estimate counts (2⁵³): lower physics.sample_rate or the span of the run.",
+    )
+    n_points = round(Int, points)
     mission_days = ceil(Int, sim_sec / 86_400.0)
     # Metrics rows are admitted on batch-count changes (≤ 4 per batch:
     # onboard, link, and ground/lost transitions plus slack) and on

@@ -26,6 +26,17 @@ function load_config(path::String = "")
 end
 
 """
+    csv_column_name(field::AbstractString) -> String
+
+A column name of a CSV header as the package compares it: surrounding
+whitespace, the no-break space included, and surrounding double quotes
+removed. The validation of a header ([`csv_header`](@ref)) and the reader of
+the external series apply the same rule, so that a column the one accepts is
+the column the other reads.
+"""
+csv_column_name(field::AbstractString) = String(strip(strip(strip(field), '"')))
+
+"""
     csv_header(path::AbstractString) -> Vector{String}
 
 The column names of a CSV file from its first line: a byte-order mark
@@ -35,7 +46,7 @@ Empty when the first line is empty.
 function csv_header(path::AbstractString)
     line = lstrip(readline(path), '\ufeff')
     isempty(line) && return String[]
-    return [String(strip(strip(strip(field), '"'))) for field in split(line, ',')]
+    return [csv_column_name(field) for field in split(line, ',')]
 end
 
 """
@@ -63,6 +74,8 @@ function read_schedule_csv(path::AbstractString)
             on_error = :error,
         )
     catch e
+        # A malformed file is the caller's error; anything else is not.
+        e isa CSV.ParseError || rethrow()
         config_error(
             "[CONFIG] contacts.schedule_csv cannot be read as a comma-separated table ($path): $(first(split(sprint(showerror, e), '\n')))",
         )
@@ -1862,17 +1875,18 @@ function parsed_time(v, name::String)
 end
 
 """
-    hours_period(hours::Float64) -> Millisecond
+    hours_period(hours::Float64, name::String) -> Millisecond
 
 The `Millisecond` period of a duration given in hours, rounded to the
-millisecond (contact-window and low-latency-period lengths). A duration of
+millisecond (contact-window and low-latency-period lengths). `name` is the
+configuration key or the file cell the duration comes from. A duration of
 2⁵³ ms or more, beyond which Float64 no longer counts the milliseconds, is a
-`[CONFIG]` error.
+`[CONFIG]` error that names it.
 """
-function hours_period(hours::Float64)
+function hours_period(hours::Float64, name::String)
     ms = MS_PER_HOUR * hours
     abs(ms) < maxintfloat(Float64) || config_error(
-        "[CONFIG] A duration of $hours h cannot be held on the millisecond grid (2⁵³ ms at most).",
+        "[CONFIG] $name = $hours h is beyond the millisecond grid: a duration is below 2⁵³ ms (2.5·10⁹ h).",
     )
     return Millisecond(round(Int, ms))
 end
@@ -1901,8 +1915,9 @@ gives the plain daily window.
     `telemetry.session_duration_hours` plus the extension may not exceed
     24 h.
   - `[[contacts.passes]]` (`start` datetime, `duration_hours > 0`) or
-    `schedule_csv` (columns `Start`, `DurationHours`; relative paths resolve
-    against the current directory, then the project root) — an explicit,
+    `schedule_csv` (columns `Start`, `DurationHours`, comma-separated, one
+    pass per row and at least one; relative paths resolve against the
+    current directory, then the project root) — an explicit,
     non-overlapping pass list that replaces the daily generator. The two
     forms are mutually exclusive.
   - `[[contacts.exceptions]]` (`date`, optional `start`, `duration_hours ∈
@@ -1965,7 +1980,13 @@ function contacts_settings(cfg::AbstractDict)
         hours > 0.0 || config_error(
             "[CONFIG] contacts.passes[$i].duration_hours must be > 0 (got $hours).",
         )
-        push!(passes, ContactWindow(start, start + hours_period(hours)))
+        push!(
+            passes,
+            ContactWindow(
+                start,
+                start + hours_period(hours, "contacts.passes[$i].duration_hours"),
+            ),
+        )
     end
     if !isempty(schedule_csv)
         path = schedule_csv_path(schedule_csv)
@@ -1982,15 +2003,28 @@ function contacts_settings(cfg::AbstractDict)
         )
         for (i, r) in enumerate(eachrow(df))
             start = parsed_datetime(r.Start, "contacts.schedule_csv row $i Start")
+            # One cell that is no number makes the parser read the whole
+            # column as text: each cell is judged by itself, so that the
+            # error names the row that holds it.
+            cell = r.DurationHours
+            duration =
+                cell isa AbstractString ? something(tryparse(Float64, cell), cell) : cell
             hours = checked_number(
-                r.DurationHours,
+                duration,
                 "contacts.schedule_csv row $i DurationHours";
                 finite = true,
             )
             hours > 0.0 || config_error(
                 "[CONFIG] contacts.schedule_csv row $i DurationHours must be > 0 (got $hours).",
             )
-            push!(passes, ContactWindow(start, start + hours_period(hours)))
+            push!(
+                passes,
+                ContactWindow(
+                    start,
+                    start +
+                    hours_period(hours, "contacts.schedule_csv row $i DurationHours"),
+                ),
+            )
         end
     end
     sort!(passes; by = w -> w.start)
@@ -2063,12 +2097,23 @@ function contacts_settings(cfg::AbstractDict)
             checked_string(get(e, "label", ""), "contacts.low_latency_periods[$i].label")
         push!(
             periods,
-            ContactWindow(start, start + hours_period(hours), fraction, true, label),
+            ContactWindow(
+                start,
+                start +
+                hours_period(hours, "contacts.low_latency_periods[$i].duration_hours"),
+                fraction,
+                true,
+                label,
+            ),
         )
     end
     for m in event_marker_settings(cfg)
         m.low_latency_duration_hours > 0.0 || continue
-        start = m.time + hours_period(m.low_latency_after_hours)
+        start =
+            m.time + hours_period(
+                m.low_latency_after_hours,
+                "low_latency_after_hours of the marker \"$(m.label)\"",
+            )
         fraction =
             isnan(m.low_latency_capacity_fraction) ? default_fraction :
             m.low_latency_capacity_fraction
@@ -2076,7 +2121,10 @@ function contacts_settings(cfg::AbstractDict)
             periods,
             ContactWindow(
                 start,
-                start + hours_period(m.low_latency_duration_hours),
+                start + hours_period(
+                    m.low_latency_duration_hours,
+                    "low_latency_duration_hours of the marker \"$(m.label)\"",
+                ),
                 fraction,
                 true,
                 m.label,

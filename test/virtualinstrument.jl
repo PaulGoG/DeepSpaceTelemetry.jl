@@ -193,6 +193,44 @@ end
         @test length(seg2.data) == 4
         @test vec(seg2.data) == Float32[0.5, 0.0, 0.0, 0.0]
     end
+
+    # The header of the series is compared as the validation compares it:
+    # padding, a no-break space and surrounding quotes do not count. The rows
+    # hold a time and an amplitude, so that a reader that missed the column
+    # `Amplitude` and fell back on the first one would return the times.
+    mktempdir() do tmp
+        rows = join(("$(k),$(k + 5)" for k in 0:7), "\n") * "\n"
+        for (i, header) in enumerate((
+            "Time,Amplitude",
+            "Time, Amplitude",
+            "Time,Amplitude" * Char(0xa0),
+            "Time,\"\"\"Amplitude\"\"\"",
+            "\"Time\",\"Amplitude\"",
+        ))
+            path = joinpath(tmp, "header_$i.csv")
+            write(path, header * "\n" * rows)
+            for columns in (String[], ["Amplitude"])
+                samples, names = VirtualInstrument.read_external_series(path, columns)
+                @test names == ["Amplitude"]
+                @test vec(samples) == Float32.(5:12)
+            end
+            cfg = valid_test_cfg()
+            cfg["physics"]["data_source"] = "external"
+            cfg["physics"]["external_data_path"] = path
+            cfg["physics"]["external_data_columns"] = ["Amplitude"]
+            cfg["physics"]["sample_rate"] = 1.0
+            cfg["physics"]["segment_duration_sec"] = 2.0
+            @test with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger()) isa
+                  AbstractDict
+        end
+        # A row with more fields than the header is refused: a decimal comma
+        # would enter the payload as its integer part.
+        comma = joinpath(tmp, "comma.csv")
+        write(comma, "Amplitude\n1,5\n2,5\n3,5\n")
+        @test_logs min_level = Logging.Warn (@test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
+            comma,
+        ))
+    end
 end
 
 @testset "VirtualInstrument payload grid" begin

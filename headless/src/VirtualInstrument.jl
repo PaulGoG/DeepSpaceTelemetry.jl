@@ -165,9 +165,12 @@ against the project root as in `validate_config`, as a samples × columns
 matrix and the names of its columns. An empty `columns` takes the column
 `Amplitude` when present and the first column otherwise, named
 [`TelemetryCore.PAYLOAD_COLUMN_DEFAULT`](@ref); otherwise the listed columns
-are taken in that order under their own names. Every failure — an absent
-file, an unparsable or empty table, an absent column, a column that is not
-numeric or holds missing values — is a `[CONFIG]` error naming the file.
+are taken in that order under their own names. The column names are compared
+as the validation of the header compares them
+([`TelemetryCore.csv_column_name`](@ref)): padding and surrounding quotes do
+not count. Every failure — an absent file, an unparsable or empty table, a row
+with more or fewer fields than the header, an absent column, a column that is
+not numeric or holds missing values — is a `[CONFIG]` error naming the file.
 """
 function read_external_series(ext_path::String, columns::Vector{String} = String[])
     resolved =
@@ -175,15 +178,21 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     isfile(resolved) || TelemetryCore.config_error(
         "[CONFIG] External data source specified but file not found at: $resolved",
     )
-    # Padding around the column names is dropped, as the validation of the
-    # header drops it (`TelemetryCore.csv_header`).
+    # A row with more or fewer fields than the header is an error, not a
+    # warning: a decimal comma would enter the payload as its integer part.
     df = try
-        CSV.read(resolved, DataFrame; stripwhitespace = true)
+        CSV.read(resolved, DataFrame; stripwhitespace = true, on_error = :error)
     catch e
         TelemetryCore.config_error(
-            "[CONFIG] Failed to parse external data CSV at $resolved: $(sprint(showerror, e))",
+            "[CONFIG] Failed to parse external data CSV at $resolved: $(first(split(sprint(showerror, e), '\n')))",
         )
     end
+    # The column names as the validation of the header reads them.
+    DataFrames.rename!(
+        df,
+        [TelemetryCore.csv_column_name(name) for name in names(df)];
+        makeunique = true,
+    )
     isempty(df) && TelemetryCore.config_error(
         "[CONFIG] External data CSV at $resolved contains no rows.",
     )
