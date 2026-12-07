@@ -531,6 +531,97 @@ end
         @test Metrology.recorder_spans(dir) == [(m(10), m(16))]
         @test Metrology.discarded_batches(dir) == 2
     end
+    # An emitter failure inside an overflow open since 06:10, as a run on the
+    # tick clock records it: `down`, `restart` and the end of the stream gap
+    # share the instant 06:15, the recorder gap stays open across them, and
+    # the clock halts at 06:21. The replacement opens its first batch at
+    # 06:15. [06:10, 06:13) was discarded before the failure and
+    # [06:15, 06:18) after it; the batch that would end at the stop is not
+    # generated. Two batches, where one grid across the failure would hold
+    # three. The span itself is one.
+    restart_rows(dir) = begin
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+        component_event(dir, m(15), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(10), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(15), "STREAM", "gap_end")
+        component_event(dir, m(15), "emitter", "restart")
+    end
+    for (stop_minute, expected) in ((20, 2), (21, 2), (22, 3), (24, 3), (25, 4))
+        mktempdir() do dir
+            restart_rows(dir)
+            for component in ("emitter", "receiver")
+                component_event(dir, m(stop_minute), component, "stop")
+            end
+            @test Metrology.run_end(dir) == m(stop_minute)
+            @test Metrology.generation_end(dir) == m(stop_minute)
+            @test Metrology.recorder_spans(dir) == [(m(10), m(stop_minute))]
+            @test Metrology.discarded_batches(dir) == expected
+        end
+    end
+    # The same failure on a run whose process was killed, its record ending
+    # at 06:22: the batch before the failure, then [06:15, 06:18) and
+    # [06:18, 06:21).
+    mktempdir() do dir
+        restart_rows(dir)
+        TelemetryCore.log_tx_event(dir, m(22), "LIVE_batch_2", "tx")
+        touch(joinpath(dir, "RUN_ABORTED"))
+        @test Metrology.run_end(dir) == m(22)
+        @test Metrology.discarded_batches(dir) == 3
+    end
+    # Two failures, at 06:14 and at 06:19, in an overflow from 06:10 that
+    # ends when the recorder finds room for the batch from 06:25:
+    # [06:10, 06:13), [06:14, 06:17), [06:19, 06:22) and [06:22, 06:25).
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(10), "RECORDER", "gap_start")
+        for minute in (14, 19)
+            component_event(dir, m(minute), "emitter", "down")
+            TelemetryCore.log_tx_event(dir, m(10), "STREAM", "gap_start")
+            TelemetryCore.log_tx_event(dir, m(minute), "STREAM", "gap_end")
+            component_event(dir, m(minute), "emitter", "restart")
+        end
+        TelemetryCore.log_tx_event(dir, m(25), "RECORDER", "gap_end")
+        @test Metrology.recorder_spans(dir) == [(m(10), m(25))]
+        @test Metrology.discarded_batches(dir) == 4
+    end
+    # A replacement that resumes later than its restart row: `down` and
+    # `restart` at 06:10, the stream gap ends at 06:12, in an overflow from
+    # 06:06 on a run halted at 06:21. The outage [06:10, 06:12) is taken out
+    # of the span, and the grid of the replacement starts at 06:12:
+    # [06:06, 06:09) before the failure, [06:12, 06:15) and [06:15, 06:18)
+    # after it.
+    mktempdir() do dir
+        snapshot(dir)
+        TelemetryCore.log_tx_event(dir, m(6), "RECORDER", "gap_start")
+        component_event(dir, m(10), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, m(6), "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(12), "STREAM", "gap_end")
+        component_event(dir, m(10), "emitter", "restart")
+        for component in ("emitter", "receiver")
+            component_event(dir, m(21), component, "stop")
+        end
+        @test Metrology.recorder_spans(dir) == [(m(6), m(10)), (m(12), m(21))]
+        @test Metrology.discarded_batches(dir) == 3
+    end
+    # A halt at the mission epoch, 06:00, after a pre-population that ended
+    # in overflow: the recorder gap is open since 05:51 of content, and the
+    # three batches that end by 06:00 were discarded before the clock
+    # started. A halt after the epoch leaves out the batch that would end at
+    # the stop, as everywhere: three batches at 06:01 and at 06:03, four at
+    # 06:04.
+    for (stop_minute, expected) in ((0, 3), (1, 3), (3, 3), (4, 4))
+        mktempdir() do dir
+            snapshot(dir)
+            TelemetryCore.log_tx_event(dir, m(-9), "RECORDER", "gap_start")
+            for component in ("emitter", "receiver")
+                component_event(dir, m(stop_minute), component, "stop")
+            end
+            @test Metrology.run_end(dir) == m(stop_minute)
+            @test Metrology.recorder_spans(dir) == [(m(-9), m(stop_minute))]
+            @test Metrology.discarded_batches(dir) == expected
+        end
+    end
 end
 
 # The recorder of 0.55 days is full from 07:10 and discards batches of 10 min.
@@ -543,13 +634,19 @@ end
     # The mission phase of Supervisor.execute_mission! on a clock held here; a
     # watcher task touches HALT once the clock is at `halt_at`, at once or
     # after one more yield (inside the emitter's turn).
-    function halted_run(root, capacity_days, halt_at, inside)
+    function halted_run(root, capacity_days, halt_at, inside; fault_at = nothing)
         cfg = TelemetryCore.load_config(
             joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
         )
         cfg["simulation"]["initial_downtime_days"] = 0.5
         cfg["telemetry"]["onboard_capacity_days"] = capacity_days
         cfg["packet_loss"]["enabled"] = false
+        fault_at === nothing || (
+            cfg["supervision"] = Dict{String,Any}(
+                "on_component_failure" => "restart",
+                "max_restarts" => 1,
+            )
+        )
         plan = Supervisor.mission_plan(
             cfg;
             run_id = "TEST_RUN_halt_twin_$(capacity_days)_pid$(getpid())",
@@ -587,6 +684,27 @@ end
             :emitter => TelemetryCore.EMITTER_PRIORITY,
             :receiver => TelemetryCore.RECEIVER_PRIORITY,
         )
+        halt = joinpath(run_dir, "HALT")
+        # With `fault_at` the first emitter fails at that instant: it leaves
+        # on the HALT sentinel the watcher places for it, and its launch
+        # removes the sentinel within the same turn, before the receiver's,
+        # and throws.
+        faulted = Ref(false)
+        function spawn(name, f)
+            if name === :emitter && fault_at !== nothing && !faulted[]
+                faulted[] = true
+                return TelemetryCore.tick_spawn(
+                    clock,
+                    priority[name],
+                    () -> begin
+                        f()
+                        rm(halt)
+                        error("injected emitter fault")
+                    end,
+                )
+            end
+            return TelemetryCore.tick_spawn(clock, priority[name], f)
+        end
         spawners = Supervisor.component_spawners(
             plan,
             run_dir,
@@ -597,15 +715,24 @@ end
             emitter_logger,
             receiver_logger,
             devnull;
-            spawn = (name, f) -> TelemetryCore.tick_spawn(clock, priority[name], f),
+            spawn = spawn,
             hole_feed = hole_feed,
         )
         watcher = @async begin
+            if fault_at !== nothing
+                while clock.now_sim < fault_at
+                    yield()
+                end
+                touch(halt)
+                while isfile(halt)
+                    yield()
+                end
+            end
             while clock.now_sim < halt_at
                 yield()
             end
             inside && yield()
-            touch(joinpath(run_dir, "HALT"))
+            touch(halt)
         end
         Supervisor.supervise_ticks!(spawners, run_dir, clock, stop_flag, plan.supervision)
         wait(watcher)
@@ -637,6 +764,43 @@ end
             @test String.(rows.Component) == ["emitter", "receiver"]
             @test all(==("stop"), rows.Event)
             @test all(==(stopped), rows.SimTime)
+        end
+    end
+    # An emitter failure inside the overflow under the restart policy, then a
+    # halt. The supervisor records `down` and `restart` at the instant of the
+    # failure and the replacement ends the stream gap there; the recorder
+    # gap, open since 07:10, runs on. The twin fails at the same instant and
+    # discards nothing. Batches of 10 min: a failure at 07:25 loses the five
+    # segments since 07:20, and the replacement discards the batches from
+    # 07:25, 07:35, ... that end before the halt.
+    for (fault_at, halt_at, discarded) in (
+        (DateTime(2035, 1, 1, 7, 25), DateTime(2035, 1, 1, 7, 45), 2),
+        (DateTime(2035, 1, 1, 7, 25), DateTime(2035, 1, 1, 7, 55), 3),
+        (DateTime(2035, 1, 1, 7, 28), DateTime(2035, 1, 1, 7, 51), 3),
+    )
+        mktempdir() do root
+            small, t_small = with_logger(NullLogger()) do
+                halted_run(root, 0.55, halt_at, false; fault_at)
+            end
+            large, t_large = with_logger(NullLogger()) do
+                halted_run(root, 14.0, halt_at, false; fault_at)
+            end
+            @test t_small == t_large == halt_at
+            @test gen_count(large) - gen_count(small) == discarded
+            @test Metrology.discarded_batches(small) == discarded
+            @test Metrology.discarded_batches(large) == 0
+            rows = TelemetryCore.read_table(joinpath(small, "component_events.csv"))
+            @test String.(rows.Component) == ["emitter", "emitter", "emitter", "receiver"]
+            @test String.(rows.Event) == ["down", "restart", "stop", "stop"]
+            @test rows.SimTime == [fault_at, fault_at, halt_at, halt_at]
+            tx = TelemetryCore.read_table(joinpath(small, "events_tx.csv"))
+            gaps = tx[(tx.Event .== "gap_start") .| (tx.Event .== "gap_end"), :]
+            @test String.(gaps.Batch) == ["RECORDER", "STREAM", "STREAM"]
+            @test String.(gaps.Event) == ["gap_start", "gap_start", "gap_end"]
+            @test gaps.SimTime ==
+                  [DateTime(2035, 1, 1, 7, 10), DateTime(2035, 1, 1, 7, 10), fault_at]
+            @test Metrology.recorder_spans(small) ==
+                  [(DateTime(2035, 1, 1, 7, 10), halt_at)]
         end
     end
 end
