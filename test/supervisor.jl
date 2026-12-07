@@ -749,12 +749,25 @@ end
             @test quoted_plan.cfg["contacts"]["passes"] == two_passes
         end
 
+        # An instant given as a date is kept as the file has it.
+        dated_path = joinpath(dir, "dated.csv")
+        write(dated_path, "Start,DurationHours\n2035-01-01,6.0\n")
+        dated = valid_test_cfg()
+        dated["contacts"] = Dict{String,Any}("schedule_csv" => dated_path)
+        dated_plan = with_logger(NullLogger()) do
+            Supervisor.mission_plan(dated)
+        end
+        @test dated_plan.cfg["contacts"]["passes"] ==
+              [Dict{String,Any}("start" => "2035-01-01", "duration_hours" => 6.0)]
+
         # A file the contacts reader refuses is refused before the run.
         bad_path = joinpath(dir, "bad_passes.csv")
         write(bad_path, "Start\n2035-01-01T08:00:00\n")
         bad = valid_test_cfg()
         bad["contacts"] = Dict{String,Any}("schedule_csv" => bad_path)
-        @test_throws ArgumentError Supervisor.embed_schedule_csv!(bad)
+        @test_throws "[CONFIG] contacts.schedule_csv lacks the column DurationHours" Supervisor.embed_schedule_csv!(
+            bad,
+        )
 
         plain = with_logger(NullLogger()) do
             Supervisor.mission_plan(valid_test_cfg())
@@ -995,6 +1008,70 @@ end
         @test state() == ["RUN_ABORTED"]
         @test Metrology.run_end(run_dir) == record_end
         @test due() == 35
+
+        # A marker without heartbeat files decides alone. With the profile
+        # cut 20 min before the horizon, outside the 14.4 min the profile
+        # rule allows, the mission phase had ended all the same, for an
+        # empty marker and for one with the supervisor's record; without the
+        # marker the same record is that of an interrupted run.
+        function cut_profile!()
+            lines = readlines(profile)
+            col = findfirst(==("SimTime"), split(lines[1], ','))
+            kept = [
+                l for l in lines[2:end] if
+                DateTime(split(l, ',')[col]) <= horizon - Minute(20)
+            ]
+            write(profile, join([lines[1]; kept], '\n') * '\n')
+            return nothing
+        end
+        for record in ("", Supervisor.owner_record())
+            strand!(heartbeats = false)
+            cut_profile!()
+            write(joinpath(run_dir, "RUN_POSTPROCESSING"), record)
+            @test !Supervisor.mission_ended(run_dir, anchor)
+            complete()
+            @test state() == ["RUN_COMPLETE"]
+            @test Metrology.run_end(run_dir) == horizon
+            @test due() == 36
+        end
+        strand!(heartbeats = false)
+        cut_profile!()
+        complete()
+        @test state() == ["RUN_ABORTED"]
+        @test due() == 35
+
+        # A clock anchor that cannot be read, as a process stopped while
+        # writing it leaves it, counts as absent: the profile rule does not
+        # apply, and without marker or heartbeat file the run is settled as
+        # aborted.
+        for text in ("", "mode = \"tick\"\nwall_ep", "mode = \"tick\"\n")
+            strand!(heartbeats = false)
+            write(joinpath(run_dir, "clock_anchor.toml"), text)
+            @test_throws "clock_anchor.toml in $run_dir cannot be read" TelemetryCore.load_clock_anchor(
+                run_dir,
+            )
+            complete()
+            @test state() == ["RUN_ABORTED"]
+        end
+
+        # A write dated ahead of this clock refuses a settlement that is not
+        # forced, whatever the idle time asked for: the clocks of the writer
+        # and of the caller differ. The directory stays as it was.
+        strand!(heartbeats = false)
+        ahead = time() + 3600
+        file = Base.Filesystem.open(profile, Base.Filesystem.JL_O_WRONLY)
+        try
+            Base.Filesystem.futime(file, ahead, ahead)
+        finally
+            close(file)
+        end
+        @test_throws "ahead of the clock of this process" Supervisor.complete_run(
+            run_id;
+            idle_sec = 0.0,
+            orig_stdout = devnull,
+            data_root = root,
+        )
+        @test state() == ["RUN_ACTIVE"]
     end
 end
 
@@ -1321,6 +1398,89 @@ end
     end
 end
 
+@testset "A settlement forced on a run that is alive" begin
+    # deterministic_1d on the tick clock in this task; a watcher task forces a
+    # settlement once the mission phase is under way. The settlement closes
+    # the directory as RUN_ABORTED. When its mission phase ends, the
+    # supervisor withdraws that sentinel, names the settlement in its log and
+    # post-processes the run as it ended it: its tables are those of a twin
+    # that nobody settled. The rows the settlement added to the hole feed
+    # stay, and its tables are kept as copies.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        sentinels(dir) = filter(
+            name -> startswith(name, "RUN_") || endswith(name, "_alive"),
+            readdir(dir),
+        )
+        profile_rows(dir) = begin
+            path = joinpath(dir, "mission_profile.csv")
+            isfile(path) ? countlines(path) - 1 : 0
+        end
+        function mission(run_id; settle_after_rows = nothing)
+            cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+            cfg["post_processing"] =
+                Dict{String,Any}("session_figures" => false, "state_raster" => false)
+            run_dir = TelemetryCore.run_directory(run_id, root)
+            seen = Ref{Any}(nothing)
+            watcher = @async begin
+                settle_after_rows === nothing && return
+                while !(
+                    isfile(joinpath(run_dir, "emitter_alive")) &&
+                    profile_rows(run_dir) >= settle_after_rows
+                )
+                    yield()
+                end
+                with_logger(NullLogger()) do
+                    Supervisor.complete_run(
+                        run_id;
+                        force = true,
+                        orig_stdout = devnull,
+                        data_root = root,
+                    )
+                end
+                seen[] = sentinels(run_dir)
+            end
+            with_logger(NullLogger()) do
+                Supervisor.run_mission(
+                    cfg;
+                    run_id = run_id,
+                    orig_stdout = devnull,
+                    figures = false,
+                    data_root = root,
+                )
+            end
+            wait(watcher)
+            return run_dir, seen[]
+        end
+        twin, _ = mission("TEST_RUN_unsettled_twin_pid$(getpid())")
+        live, after_settlement =
+            mission("TEST_RUN_settled_alive_pid$(getpid())"; settle_after_rows = 40)
+        @test after_settlement == ["RUN_ABORTED"]
+        @test sentinels(live) == sentinels(twin) == ["RUN_COMPLETE"]
+        horizon = TelemetryCore.mission_end(TelemetryCore.load_run_config(live))
+        @test Metrology.run_end(live) == horizon
+        due(dir) = count(TelemetryCore.read_table(joinpath(dir, "delivery_delay.csv")).Due)
+        @test due(live) == due(twin) == 36
+        for name in ("delivery_delay.csv", "alert_latency.csv")
+            @test read(joinpath(live, name)) == read(joinpath(twin, name))
+        end
+        @test isfile(joinpath(live, "delivery_delay#1.csv"))
+        @test !isfile(joinpath(twin, "delivery_delay#1.csv"))
+        holes(dir) = readlines(joinpath(dir, "holes.csv"))
+        @test !isempty(setdiff(holes(live), holes(twin)))
+        @test isempty(setdiff(holes(twin), holes(live)))
+        log = read(joinpath(live, "supervisor.log"), String)
+        @test occursin("settled as RUN_ABORTED", log)
+        @test occursin("A settlement took this directory while its run was alive", log)
+        @test !occursin("[Error]", log)
+        @test !occursin(
+            "A settlement took this directory",
+            read(joinpath(twin, "supervisor.log"), String),
+        )
+    end
+end
+
 @testset "Terminal sentinels of a run directory" begin
     state(dir) = sort(readdir(dir))
     # The supervisor's verdict stands alone, whatever else the directory held.
@@ -1361,6 +1521,71 @@ end
             touch(joinpath(dir, standing))
             Supervisor.finish_settlement!(dir, ended)
             @test state(dir) == [standing]
+        end
+    end
+    # A settlement acts only while RUN_ACTIVE does not name another process.
+    # Under the record of another process of this host, or of this process
+    # ID on another host, it leaves the directory as it stands and says so;
+    # under its own record it settles.
+    record(host, pid) =
+        sprint(io -> TOML.print(io, Dict{String,Any}("host" => host, "pid" => pid)))
+    foreign = record(gethostname(), getpid() + 1)
+    for taken in (foreign, record(gethostname() * "-other", getpid())),
+        ended in (true, false)
+
+        mktempdir() do dir
+            write(joinpath(dir, "RUN_ACTIVE"), taken)
+            foreach(
+                name -> touch(joinpath(dir, name)),
+                ("RUN_POSTPROCESSING", "emitter_alive"),
+            )
+            @test_logs (:warn, r"Another process took the directory during the settlement") Supervisor.finish_settlement!(
+                dir,
+                ended,
+            )
+            @test state(dir) == ["RUN_ACTIVE", "RUN_POSTPROCESSING", "emitter_alive"]
+            @test read(joinpath(dir, "RUN_ACTIVE"), String) == taken
+        end
+    end
+    for (ended, verdict) in ((true, "RUN_COMPLETE"), (false, "RUN_ABORTED"))
+        mktempdir() do dir
+            write(joinpath(dir, "RUN_ACTIVE"), Supervisor.owner_record())
+            touch(joinpath(dir, "RUN_POSTPROCESSING"))
+            @test_logs Supervisor.finish_settlement!(dir, ended)
+            @test state(dir) == [verdict]
+        end
+    end
+    # The end of the mission phase of a supervisor. In a directory nobody
+    # else touched it leaves its record in the marker and nothing else, with
+    # or without RUN_ACTIVE, and says nothing.
+    own = (; host = gethostname(), pid = getpid())
+    for held in (true, false)
+        mktempdir() do dir
+            held && write(joinpath(dir, "RUN_ACTIVE"), Supervisor.owner_record())
+            @test_logs Supervisor.reclaim_run!(dir)
+            @test state(dir) ==
+                  (held ? ["RUN_ACTIVE", "RUN_POSTPROCESSING"] : ["RUN_POSTPROCESSING"])
+            @test read(joinpath(dir, "RUN_POSTPROCESSING"), String) ==
+                  Supervisor.owner_record()
+        end
+    end
+    # A terminal sentinel found there is that of a settlement which took the
+    # run for dead: it is withdrawn, RUN_ACTIVE is written under this
+    # process, and the run is not an interrupted one. The same where a
+    # settlement still holds the directory under its record.
+    for placed in ("RUN_ABORTED", "RUN_COMPLETE", "RUN_ACTIVE")
+        mktempdir() do dir
+            if placed == "RUN_ACTIVE"
+                write(joinpath(dir, placed), foreign)
+            else
+                touch(joinpath(dir, placed))
+            end
+            @test_logs (:warn, r"A settlement took this directory while its run was alive") Supervisor.reclaim_run!(
+                dir,
+            )
+            @test state(dir) == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+            @test Supervisor.run_owner(dir) == own
+            @test !Metrology.interrupted(dir)
         end
     end
 
