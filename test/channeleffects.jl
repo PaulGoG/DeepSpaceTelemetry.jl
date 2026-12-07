@@ -701,11 +701,12 @@ end
 
     # Exact references near the end of the pass: F in BigFloat (256 bits),
     # the work rounded to Float64 once, and the root of F for that work by
-    # bisection. Up to 1 s before the end the instants lie within 1 ms of the
-    # exact ones, whatever the length of the transfer: from 42 min, 4 h and
-    # 8 h before the end. Closer to the end one unit in the last place of a
-    # work of hours (1.8·10⁻¹² s) is worth more than the grid: 0.6 ms at
-    # 0.5 s and 1.7 ms at 0.3 s, and the instants are held to two such units.
+    # bisection. For a transfer that starts in the pass, 42 min, 4 h or 8 h
+    # before its end, the instants lie within 1 ms of the exact ones up to
+    # 1 s before the end. In the last second the last place of the work
+    # counts: one unit of a work of 4 h, 1.8·10⁻¹² s, over the capacity at
+    # the instant is 0.6 ms at 0.5 s and 1.7 ms at 0.3 s. There the instants
+    # are held to half a millisecond of the grid and three such units.
     setprecision(BigFloat, 256) do
         Fb(s) = big(s) / 2 - big(T) / (4 * big(π)) * sin(2 * big(π) * big(s) / big(T))
         # The exact completion [ms after the opening] of the work W from s0.
@@ -718,19 +719,21 @@ end
             end
             return 1000 * hi
         end
+        # The error of the instant [ms] and three units in the last place of
+        # the work over the capacity at the instant [ms].
         function error_ms(s0, u)
             W = Float64(Fb(big(T) - big(u)) - Fb(s0))
             done = ChannelEffects.transfer_completion(link, at(s0), W, far)
-            return Float64(abs(big((done - opening).value) - exact_ms(s0, W)))
+            err = Float64(abs(big((done - opening).value) - exact_ms(s0, W)))
+            return err, 3 * 1000 * eps(W) / sin(π * u / T)^2
         end
         for s0 in (T - 2520, T / 2, 0.0), u in (10.0, 5.0, 3.0, 2.0, 1.5, 1.2, 1.0)
-            @test error_ms(s0, u) <= 1.0
+            @test first(error_ms(s0, u)) <= 1.0
         end
-        for s0 in (T / 2, 0.0), (u, bound_ms) in ((0.5, 2.0), (0.3, 4.0))
-            @test error_ms(s0, u) <= bound_ms
+        for s0 in (T - 2520, T / 2, 0.0), u in (0.7, 0.5, 0.4, 0.3)
+            err, units = error_ms(s0, u)
+            @test err <= 0.5 + units
         end
-        @test error_ms(T - 2520, 0.5) <= 1.0
-        @test error_ms(T - 2520, 0.3) <= 1.0
     end
 
     # Two overlapping disruption events on a flat pass: A from 10:00, full
@@ -739,7 +742,8 @@ end
     # lower of s (B) and 0.5 + s/4 (A), s in hours: they cross at 11:40,
     # inside a piece. The integral over the hour is 2/9 + 1/6 + 5/72 h =
     # 1650 s; 450 s complete at 11:30, 800 s at the kink, 1128 s at 11:48
-    # and 1650 s at 12:00. No quadrature warning.
+    # and 1650 s at 12:00. The integral holds the tolerance of the quadrature,
+    # 10⁻¹⁰ s, across the kink, without a warning.
     flat = TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "flat")
     crossing = ChannelEffects.LinkModel(
         flat,
@@ -766,7 +770,7 @@ end
     )
     @test_logs min_level = Logging.Warn begin
         @test ChannelEffects.capacity_integral(crossing, day + Hour(11), day + Hour(12)) ≈
-              1650.0 atol = 1e-8
+              1650.0 atol = 1e-10
         for (work, minutes) in ((450.0, 30), (800.0, 40), (1128.0, 48), (1650.0, 60))
             done = ChannelEffects.transfer_completion(crossing, day + Hour(11), work, far)
             @test abs((done - (day + Hour(11) + Minute(minutes))).value) <= 1
@@ -910,17 +914,17 @@ end
     end
     @test issorted(instants)
 
-    # The order at the millisecond boundary: works whose exact instants lie
-    # 1 µs apart on both sides of a half millisecond, 10 s before the end of
-    # the pass and at its middle, complete in order, each on one of the two
-    # grid instants around the boundary. Closer to the end the rounding of
-    # the work, about 10⁻¹⁴ s, is worth more than 1 µs of time (at 1 s before
-    # the end), and two such works can complete one millisecond apart in the
-    # reverse order.
+    # The order at the rounding to the millisecond: works whose exact
+    # instants lie 1 µs apart on both sides of a half millisecond complete in
+    # order, each on one of the two grid instants around it. The step is 170
+    # units in the last place of the work for a transfer of a minute of work
+    # 10 s before the end of the pass, and 65 for one of 4 h of work 100 s
+    # before it. Works a few such units apart can complete one millisecond
+    # apart in the reverse order, anywhere in a pass.
     setprecision(BigFloat, 256) do
         Fb(s) = big(s) / 2 - big(T) / (4 * big(π)) * sin(2 * big(π) * big(s) / big(T))
         opening = DateTime(2035, 1, 1, 8)
-        for (s0, before_end) in ((T - 2520, 10.0005), (0.0, T / 2 + 0.0005))
+        for (s0, before_end) in ((T - 2520, 10.0005), (0.0, 100.0005))
             from = opening + Millisecond(round(Int, 1000 * s0))
             ordered = Int[]
             for j in 200:-1:-200

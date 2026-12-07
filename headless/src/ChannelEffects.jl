@@ -305,12 +305,14 @@ instant by ε/c(τ), and near a quadratic zero of the capacity (the edges of
 a `sine` pass, c ≈ κ(t − t₀)²) by up to (3ε/κ)^{1/3}. The work is a
 Float64, and one unit in its last place moves the instant in the same way:
 1.8·10⁻¹² s for four hours of work, which is 0.15 ms at 1 s before the end of
-an 8-hour `sine` pass and 1.7 ms at 0.3 s. On that pass the instants lie
-within 1 ms of the exact ones up to 1 s before its end, whatever the length of
-the transfer; in the last second a transfer of hours of work is off by up to
-3 ms at 0.3 s and 11 ms at 0.1 s, while one of a minute of work stays within
-1 ms up to 0.3 s. In the last 0.3 s the capacity left in the pass lies below
-the quadrature tolerance of 10⁻¹⁰ s per piece.
+an 8-hour `sine` pass and 1.7 ms at 0.3 s. For a transfer that starts in
+that pass the instants lie within 1 ms of the exact ones up to 1 s before its
+end; in the last second a transfer of hours of work errs by up to 3.3 ms at
+0.3 s and 17 ms at 0.1 s, while one of a minute of work stays within 0.5 ms
+up to 0.3 s. In the last 0.3 s the capacity left in the pass lies below the
+quadrature tolerance of 10⁻¹⁰ s per piece. The instants do not increase with
+the work at the level of its last place: two works a few units apart can
+complete one millisecond apart in the reverse order.
 """
 const WORK_TOLERANCE_SEC = 1e-9
 
