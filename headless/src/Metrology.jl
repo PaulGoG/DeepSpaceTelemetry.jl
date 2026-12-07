@@ -789,7 +789,9 @@ end
 
 # The emitter outages [down, resume) of a run: its resumptions of nonzero
 # length. On a tick-clock run the failure, the restart and the resumption
-# share one instant, and the run has none.
+# share one instant, and the run has none, unless the failure fell off the
+# segment grid (a mission epoch off the grid, a scheduled generation gap):
+# the replacement then resumes at the next instant of the grid.
 emitter_outages(run_dir::String, tx::DataFrame) =
     filter(((down, resume),) -> resume > down, emitter_resumptions(run_dir, tx))
 
@@ -874,20 +876,22 @@ The number of whole batches the on-board recorder discarded at its ceiling:
 the whole batch content spans that each piece of the
 [`recorder_spans`](@ref) holds. A span is cut where a replacement emitter
 resumed after a failure, since its first batch opens there: on a tick-clock
-run the failure, the restart and the resumption share one instant, and the
-span runs on across them.
+run the failure, the restart and the resumption share one instant as a rule,
+and the span runs on across them.
 
 In a run whose process was not interrupted, a piece that ends at the end of
 generation ([`generation_end`](@ref)) counts the batches whose content span
 ends before it: the emitter tests its stop condition once per clock instant,
 before generating, and so leaves at an instant whose segment it has not
-generated; a batch left incomplete is not counted either. A stop no later
-than the content end of the pre-population, the first instant of the segment
-grid at or after the mission epoch, counts every batch that ends by that
-instant: the pre-population generated them before the clock started. A piece
-that ends at the instant of an emitter failure counts the batch completing
-there, since the log does not tell whether it was discarded before the
-failure, also when a restart and a stop follow at that instant. A stop row
+generated; a batch left incomplete is not counted either. A stop or an
+emitter failure no later than the content end of the pre-population, the
+first instant of the segment grid at or after the mission epoch, counts every
+batch that ends by that instant: the pre-population generated them before the
+clock started. A piece that ends at the instant of a later emitter failure
+counts the batch completing there, since the log does not tell whether it was
+discarded before the failure, also when a restart and a stop follow at that
+instant: one batch more than were discarded when the failure struck before
+the emitter generated at that instant. A stop row
 of the emitter is a clean end whatever the sentinels say. Without one, an
 interrupted run counts the whole batch spans of every piece: what the record
 shows discarded up to its last instant, which is a lower bound, the batch
@@ -918,15 +922,17 @@ function discarded_batches(run_dir::String)
     # One batch grid per piece: a replacement emitter opens its first batch
     # where it resumes.
     tx = complete_table(joinpath(run_dir, "events_tx.csv"))
-    restarts =
-        DateTime[max(down, resume) for (down, resume) in emitter_resumptions(run_dir, tx)]
+    restarts = DateTime[resume for (_, resume) in emitter_resumptions(run_dir, tx)]
     pieces = cut_spans(recorder_spans(run_dir), restarts)
     return sum(pieces; init = 0) do (start, stop)
-        clean_end = !record_only && stop == g_end && !(stop in failures)
-        if clean_end && stop > prepopulated
-            max(cld((stop - start).value, batch_ms) - 1, 0)
-        elseif clean_end
+        failure = stop in failures
+        clean_end = !record_only && stop == g_end && !failure
+        if (clean_end || failure) && stop <= prepopulated
+            # The pre-population generated up to its content end before the
+            # clock started, whatever stopped the emitter at or before it.
             fld((prepopulated - start).value, batch_ms)
+        elseif clean_end
+            max(cld((stop - start).value, batch_ms) - 1, 0)
         else
             fld((stop - start).value, batch_ms)
         end

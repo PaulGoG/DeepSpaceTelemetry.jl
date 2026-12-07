@@ -354,7 +354,9 @@ end
 
 @testset "Discarded batches on a run that stopped early or lost its emitter" begin
     # Batches of 3 min; the nominal mission end is t0 + 30 min.
-    snapshot(dir) = open(joinpath(dir, "config_snapshot.toml"), "w") do io
+    # `origin` is the content instant of the first payload row, for a run
+    # with content before the epoch (an initial downtime).
+    snapshot(dir; origin = nothing) = open(joinpath(dir, "config_snapshot.toml"), "w") do io
         write(
             io,
             """
@@ -369,6 +371,7 @@ end
             batch_size = 3
             """,
         )
+        origin === nothing || write(io, "[provenance]\npayload_origin = \"$origin\"\n")
     end
     t0 = DateTime(2035, 1, 1, 6)
     m(k) = t0 + Minute(k)
@@ -612,7 +615,7 @@ end
     # 06:04.
     for (stop_minute, expected) in ((0, 3), (1, 3), (3, 3), (4, 4))
         mktempdir() do dir
-            snapshot(dir)
+            snapshot(dir; origin = "2035-01-01T05:51:00")
             TelemetryCore.log_tx_event(dir, m(-9), "RECORDER", "gap_start")
             for component in ("emitter", "receiver")
                 component_event(dir, m(stop_minute), component, "stop")
@@ -621,6 +624,47 @@ end
             @test Metrology.recorder_spans(dir) == [(m(-9), m(stop_minute))]
             @test Metrology.discarded_batches(dir) == expected
         end
+    end
+    # A mission epoch off the segment grid: the payload starts at 05:51:30,
+    # so the pre-population ends at 06:00:30, and the overflow opens at
+    # 05:54:30. The pre-population discarded [05:54:30, 05:57:30) and
+    # [05:57:30, 06:00:30), whatever stops the emitter at the epoch: a halt,
+    # a failure for good, or a failure with a restart, whose replacement
+    # resumes at 06:00:30 and discards [06:00:30, 06:03:30) before the halt
+    # at 06:06:30.
+    overflow = m(0) - Second(330)
+    off_grid(dir) = begin
+        snapshot(dir; origin = "2035-01-01T05:51:30")
+        TelemetryCore.log_tx_event(dir, overflow, "RECORDER", "gap_start")
+    end
+    mktempdir() do dir
+        off_grid(dir)
+        for component in ("emitter", "receiver")
+            component_event(dir, m(0), component, "stop")
+        end
+        @test Metrology.recorder_spans(dir) == [(overflow, m(0))]
+        @test Metrology.discarded_batches(dir) == 2
+    end
+    mktempdir() do dir
+        off_grid(dir)
+        component_event(dir, m(0), "emitter", "down")
+        component_event(dir, m(0), "receiver", "stop")
+        @test Metrology.generation_end(dir) == m(0)
+        @test Metrology.recorder_spans(dir) == [(overflow, m(0))]
+        @test Metrology.discarded_batches(dir) == 2
+    end
+    mktempdir() do dir
+        off_grid(dir)
+        component_event(dir, m(0), "emitter", "down")
+        TelemetryCore.log_tx_event(dir, overflow, "STREAM", "gap_start")
+        TelemetryCore.log_tx_event(dir, m(0) + Second(30), "STREAM", "gap_end")
+        component_event(dir, m(0), "emitter", "restart")
+        for component in ("emitter", "receiver")
+            component_event(dir, m(6) + Second(30), component, "stop")
+        end
+        @test Metrology.recorder_spans(dir) ==
+              [(overflow, m(0)), (m(0) + Second(30), m(6) + Second(30))]
+        @test Metrology.discarded_batches(dir) == 3
     end
 end
 
@@ -634,11 +678,18 @@ end
     # The mission phase of Supervisor.execute_mission! on a clock held here; a
     # watcher task touches HALT once the clock is at `halt_at`, at once or
     # after one more yield (inside the emitter's turn).
-    function halted_run(root, capacity_days, halt_at, inside; fault_at = nothing)
+    function halted_run(
+        root,
+        capacity_days,
+        halt_at,
+        inside;
+        fault_at = nothing,
+        downtime_days = 0.5,
+    )
         cfg = TelemetryCore.load_config(
             joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml"),
         )
-        cfg["simulation"]["initial_downtime_days"] = 0.5
+        cfg["simulation"]["initial_downtime_days"] = downtime_days
         cfg["telemetry"]["onboard_capacity_days"] = capacity_days
         cfg["packet_loss"]["enabled"] = false
         fault_at === nothing || (
@@ -718,15 +769,22 @@ end
             spawn = spawn,
             hole_feed = hole_feed,
         )
+        # A sentinel due at the first instant of the clock stands before the
+        # driver starts.
+        due = fault_at === nothing ? halt_at : fault_at
+        placed = due <= clock.now_sim
+        placed && touch(halt)
         watcher = @async begin
             if fault_at !== nothing
                 while clock.now_sim < fault_at
                     yield()
                 end
-                touch(halt)
+                placed || touch(halt)
                 while isfile(halt)
                     yield()
                 end
+            elseif placed
+                return
             end
             while clock.now_sim < halt_at
                 yield()
@@ -801,6 +859,34 @@ end
                   [DateTime(2035, 1, 1, 7, 10), DateTime(2035, 1, 1, 7, 10), fault_at]
             @test Metrology.recorder_spans(small) ==
                   [(DateTime(2035, 1, 1, 7, 10), halt_at)]
+        end
+    end
+    # A mission epoch off the segment grid: a downtime of 719.5 min puts the
+    # payload origin at 18:00:30 and the content end of the pre-population at
+    # 06:00:30; a recorder of 0.42 days is full from 04:00:30, twelve batches
+    # of 10 min before that end. A halt at the epoch finds those twelve
+    # discarded. An emitter failure at the epoch, under the restart policy,
+    # resumes at 06:00:30, and the replacement discards the batches from
+    # 06:00:30 and 06:10:30 before the halt at 06:25:30.
+    epoch = DateTime(2035, 1, 1, 6)
+    for (fault_at, halt_at, discarded) in
+        ((nothing, epoch, 12), (epoch, epoch + Minute(25) + Second(30), 14))
+        mktempdir() do root
+            small, t_small = with_logger(NullLogger()) do
+                halted_run(root, 0.42, halt_at, false; fault_at, downtime_days = 719.5 / 1440)
+            end
+            large, t_large = with_logger(NullLogger()) do
+                halted_run(root, 14.0, halt_at, false; fault_at, downtime_days = 719.5 / 1440)
+            end
+            @test t_small == t_large == halt_at
+            @test gen_count(large) - gen_count(small) == discarded
+            @test Metrology.discarded_batches(small) == discarded
+            @test Metrology.discarded_batches(large) == 0
+            overflow = epoch - Minute(119) - Second(30)
+            spans =
+                fault_at === nothing ? [(overflow, epoch)] :
+                [(overflow, epoch), (epoch + Second(30), halt_at)]
+            @test Metrology.recorder_spans(small) == spans
         end
     end
 end
