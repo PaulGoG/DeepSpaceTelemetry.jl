@@ -9,7 +9,9 @@ using DeepSpaceTelemetry
 const USAGE = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
 
 positional = filter(a -> !startswith(a, "--"), ARGS)
-if length(positional) != 1
+unknown = filter(a -> startswith(a, "--") && a != "--force", ARGS)
+if length(positional) != 1 || !isempty(unknown)
+    isempty(unknown) || println(stderr, "Unknown option: ", join(unknown, ", "))
     println(stderr, USAGE)
     exit(1)
 end

@@ -21,7 +21,7 @@ instants of the start; `horizon` is the mission end `horizon_sim`, or
 2.8.0 carry no horizon); `speed_up` is the pace of a wall run (`NaN` when
 absent); and `deadline_wall` is the nominal wall end of a wall run
 (`nothing` when absent). Throws an `ArgumentError` when the anchor file is
-absent.
+absent or cannot be read (empty, cut short, or without its two instants).
 """
 function load_clock_anchor(run_dir::String)
     path = joinpath(run_dir, "clock_anchor.toml")
@@ -30,7 +30,13 @@ function load_clock_anchor(run_dir::String)
             "[RUN] clock_anchor.toml missing in $run_dir: it is written at mission start.",
         ),
     )
-    a = TOML.parsefile(path)
+    parsed = TOML.tryparsefile(path)
+    a = parsed isa Dict{String,Any} ? parsed : Dict{String,Any}()
+    (haskey(a, "start_sim_time") && haskey(a, "wall_epoch")) || throw(
+        ArgumentError(
+            "[RUN] clock_anchor.toml in $run_dir cannot be read: a process stopped while writing it leaves it empty or cut short.",
+        ),
+    )
     horizon = get(a, "horizon_sim", nothing)
     deadline = get(a, "deadline_wall", nothing)
     return (

@@ -1055,6 +1055,42 @@ function remove_heartbeats(run_dir::String)
     return nothing
 end
 
+# Whether RUN_ACTIVE of `run_dir` names a process other than this one. An
+# absent, empty or unreadable sentinel names none.
+function held_by_another(run_dir::String)
+    owner = run_owner(run_dir)
+    return owner !== nothing && !(owner.host == gethostname() && owner.pid == getpid())
+end
+
+"""
+    reclaim_run!(run_dir::String)
+
+The sentinels of a run directory when the mission phase of its supervisor
+ends: the supervisor's record in `RUN_POSTPROCESSING`
+([`owner_record`](@ref)), the statement, by the process that ran it, that
+the driver returned. A terminal sentinel found there was placed by a
+settlement that took the run for dead ([`complete_run`](@ref) with `force`,
+or from where this process is not seen). Under `RUN_ABORTED` the
+post-processing would end the run at the last instant of its record
+(`Metrology.run_end`), so the sentinel is withdrawn, `RUN_ACTIVE` is written
+again under this process, and a warning names the event in the supervisor
+log. The same is done when `RUN_ACTIVE` names another process: a settlement
+holds the directory, and leaves it when it ends
+([`finish_settlement!`](@ref)). The rows that the settlement added to the
+hole feed remain, and its tables are kept as `#1` copies.
+"""
+function reclaim_run!(run_dir::String)
+    sentinel(name) = joinpath(run_dir, name)
+    write(sentinel("RUN_POSTPROCESSING"), owner_record())
+    settled = filter(name -> isfile(sentinel(name)), ["RUN_ABORTED", "RUN_COMPLETE"])
+    (isempty(settled) && !held_by_another(run_dir)) && return nothing
+    @warn "[RUN] A settlement took this directory while its run was alive (complete_run with force, or from where this process is not seen). Its terminal sentinel is withdrawn and the run is post-processed as the supervisor ended it. The rows the settlement added to the hole feed remain, and its tables are kept as #1 copies." withdrawn =
+        isempty(settled) ? "none" : join(settled, ", ")
+    write(sentinel("RUN_ACTIVE"), owner_record())
+    foreach(name -> rm(sentinel(name); force = true), settled)
+    return nothing
+end
+
 """
     finish_supervised!(run_dir::String, completed::Bool)
 
@@ -1087,10 +1123,19 @@ forced one, or one of a run that was silent for the idle time and whose
 owner the caller cannot see: another host, another process namespace, a
 sentinel of an earlier release), and the settlement withdraws its own.
 With [`finish_supervised!`](@ref) this leaves the supervisor's sentinel
-alone in whatever order the two finalizers interleave.
+alone in whatever order the two finalizers interleave. A settlement acts
+only while `RUN_ACTIVE` does not name another process: where a supervisor
+that reached the end of its mission phase ([`reclaim_run!`](@ref)), or a
+second settlement, has written its own record meanwhile, the directory is
+left to that process as it stands, with a warning.
 """
 function finish_settlement!(run_dir::String, ended::Bool)
     sentinel(name) = joinpath(run_dir, name)
+    if held_by_another(run_dir)
+        @warn "[RUN] Another process took the directory during the settlement: it is left to that process, without a sentinel of the settlement." owner =
+            run_owner(run_dir)
+        return nothing
+    end
     mine, other = ended ? ("RUN_COMPLETE", "RUN_ABORTED") : ("RUN_ABORTED", "RUN_COMPLETE")
     touch(sentinel(mine))
     isfile(sentinel(other)) && rm(sentinel(mine), force = true)
@@ -1099,6 +1144,18 @@ function finish_settlement!(run_dir::String, ended::Bool)
     remove_heartbeats(run_dir)
     return nothing
 end
+
+"""
+Share of the span of a mission, in simulated time or, for an anchor without
+horizon, in wall time, that the last row of the metrics profile may lie
+before the end for [`mission_ended`](@ref) to hold.
+"""
+const MISSION_END_TOLERANCE = 0.01
+
+"""
+Least tolerance of [`mission_ended`](@ref) [ms].
+"""
+const MISSION_END_TOLERANCE_FLOOR_MS = 1000
 
 """
     mission_ended(run_dir::String, anchor) -> Bool
@@ -1145,7 +1202,12 @@ function mission_ended(run_dir::String, anchor)
         last_sim = last_instant("SimTime")
         last_sim === nothing && return false
         span_ms = (horizon - anchor.start_sim_time).value
-        tolerance = Millisecond(max(1000, round(Int, 0.01 * span_ms)))
+        tolerance = Millisecond(
+            max(
+                MISSION_END_TOLERANCE_FLOOR_MS,
+                round(Int, MISSION_END_TOLERANCE * span_ms),
+            ),
+        )
         return last_sim >= horizon - tolerance
     end
     deadline_wall = anchor.deadline_wall
@@ -1153,7 +1215,9 @@ function mission_ended(run_dir::String, anchor)
     last_wall = last_instant("WallTime")
     last_wall === nothing && return false
     span_ms = (deadline_wall - anchor.wall_epoch).value
-    tolerance = Millisecond(max(1000, round(Int, 0.01 * span_ms)))
+    tolerance = Millisecond(
+        max(MISSION_END_TOLERANCE_FLOOR_MS, round(Int, MISSION_END_TOLERANCE * span_ms)),
+    )
     return last_wall >= deadline_wall - tolerance
 end
 
@@ -1202,9 +1266,19 @@ of the last write anywhere under the directory is read
 [`STRANDED_IDLE_SEC`](@ref), a supervisor may still be at work. The second
 test applies also where the recorded owner is gone, because a process ID is
 evidence only among the processes the caller sees: a supervisor in another
-container of the same host name looks gone. `force` skips both tests and is
-the caller's statement that no process owns the directory: a settlement of
-a run that is alive adds its rows to the hole feed of that run. The
+container of the same host name looks gone. Each test has its limit. The
+first compares the recorded host name with the present one, so a host renamed
+since the run began leaves its supervisor to the second. The second compares
+the times of the files with the clock of the caller: a write dated ahead of
+that clock refuses the settlement, and on a data root shared by machines whose
+clocks differ by `idle_sec` or more it does not guard. `force` skips both
+tests and is the caller's statement that no process owns the directory. A
+settlement of a run that is alive adds its rows to the hole feed of that run
+and closes its directory, as `RUN_ABORTED` when the run is in its mission
+phase. The supervisor of that run withdraws the sentinel when its mission
+phase ends, post-processes the run as it ended it and names the settlement in
+its log ([`reclaim_run!`](@ref)); the rows in the hole feed stay, so a run
+that was settled while alive is repeated where a consumer reads that feed. The
 snapshot of the run is read before anything is judged or written, and the
 end of the mission phase is judged before anything is written, so a
 directory whose snapshot cannot be read, or whose profile cannot be read
@@ -1215,7 +1289,9 @@ own owner record and leaves its sentinels through
 that cannot be written, that record remains in `RUN_ACTIVE`: the same
 process then settles the directory with `force`, another one once this
 process has ended. Two settlements started within the time the guards take
-are not kept apart. Returns the run directory.
+are not kept apart: both post-process, and the one whose record stands in
+`RUN_ACTIVE` when they end leaves the sentinels. A `clock_anchor.toml` that
+cannot be read counts as absent. Returns the run directory.
 """
 function complete_run(
     run_id::AbstractString;
@@ -1273,6 +1349,11 @@ function complete_run(
     # a supervisor in another container of the same host name looks gone.
     if !force
         idle = time() - newest_write(run_dir)
+        idle < 0 && throw(
+            ArgumentError(
+                "[RUN] $run_id holds a write dated $(round(Int, -idle)) s ahead of the clock of this process: the clocks of its writer and of this process differ. Pass force = true once no process owns the directory.",
+            ),
+        )
         idle < idle_sec && throw(
             ArgumentError(
                 "[RUN] $run_id was written to $(round(Int, idle)) s ago: a supervisor may still be at work. Pass force = true once no process owns the directory.",
@@ -1305,9 +1386,11 @@ function complete_run(
         finally
             finish_settlement!(run_dir, ended)
         end
-        if ended
+        # A settlement that left the directory to another process has said so.
+        left = held_by_another(run_dir)
+        if ended && !left
             @info "[RUN] Settled as RUN_COMPLETE."
-        else
+        elseif !left
             @warn "[RUN] The mission phase did not end: settled as RUN_ABORTED." evidence =
                 driver_killed ? "a heartbeat file left by the driver" :
                 "the record stops before the horizon"
@@ -1424,7 +1507,7 @@ in tick mode, `speed_up · mission_wall_seconds` in wall mode), with its
 persisted anchor, and the cooperative component tasks driven on this thread
 ([`supervise_ticks!`](@ref)), with the heartbeat files `emitter_alive` and
 `receiver_alive`. Writes the supervisor's record into `RUN_POSTPROCESSING`
-at the end of the mission phase ([`owner_record`](@ref)); the other
+at the end of the mission phase ([`reclaim_run!`](@ref)); the other
 lifecycle sentinels belong to [`run_mission`](@ref), its caller.
 """
 function execute_mission!(
@@ -1525,7 +1608,7 @@ function execute_mission!(
     # products are written from here on.
     # The marker carries the supervisor's record: the statement, by the
     # process that ran it, that the driver returned.
-    write(joinpath(run_dir, "RUN_POSTPROCESSING"), owner_record())
+    reclaim_run!(run_dir)
     post_process!(plan, run_dir; orig_stdout = orig_stdout, figures = figures)
     println(orig_stdout, "\n=== MISSION COMPLETE ===")
     println(orig_stdout, "Results saved in: $run_dir")

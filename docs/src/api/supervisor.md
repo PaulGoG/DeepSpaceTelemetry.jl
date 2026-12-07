@@ -30,7 +30,10 @@ DeepSpaceTelemetry.Supervisor.newest_write
 DeepSpaceTelemetry.Supervisor.remove_heartbeats
 DeepSpaceTelemetry.Supervisor.finish_supervised!
 DeepSpaceTelemetry.Supervisor.finish_settlement!
+DeepSpaceTelemetry.Supervisor.reclaim_run!
 DeepSpaceTelemetry.Supervisor.mission_ended
+DeepSpaceTelemetry.Supervisor.MISSION_END_TOLERANCE
+DeepSpaceTelemetry.Supervisor.MISSION_END_TOLERANCE_FLOOR_MS
 DeepSpaceTelemetry.Supervisor.complete_run
 DeepSpaceTelemetry.Supervisor.contact_summary
 DeepSpaceTelemetry.Supervisor.print_banner
