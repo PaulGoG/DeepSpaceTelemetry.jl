@@ -763,17 +763,18 @@ function receiver_end(run_dir::String)
     return run_end(run_dir)
 end
 
-# The emitter outages [down, resume) of a run with events_tx table `tx`: a
-# down row of the emitter followed by its restart row, resumed at the
-# gap_end of the k-th STREAM gap for the k-th restart (at the restart row
-# when the log holds fewer); empty intervals are dropped.
-function emitter_outages(run_dir::String, tx::DataFrame)
+# The resumptions of the emitter of a run with events_tx table `tx`, as
+# (down, resume): for every restart row that follows a down row, the instant
+# of the failure and the instant the replacement resumed, which is the
+# gap_end of the k-th STREAM gap for the k-th restart (the restart row when
+# the log holds fewer). The replacement opens its first batch at `resume`.
+function emitter_resumptions(run_dir::String, tx::DataFrame)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
     resumes = DateTime[
         DateTime(r.SimTime) for
         r in eachrow(tx) if String(r.Batch) == "STREAM" && r.Event == "gap_end"
     ]
-    outages = Tuple{DateTime,DateTime}[]
+    resumptions = Tuple{DateTime,DateTime}[]
     k = 0
     for i in eachindex(emitter)
         emitter[i][2] == "restart" || continue
@@ -781,9 +782,28 @@ function emitter_outages(run_dir::String, tx::DataFrame)
         (i > 1 && emitter[i-1][2] == "down") || continue
         down = emitter[i-1][1]
         resume = k <= length(resumes) ? resumes[k] : emitter[i][1]
-        resume > down && push!(outages, (down, resume))
+        push!(resumptions, (down, resume))
     end
-    return outages
+    return resumptions
+end
+
+# The emitter outages [down, resume) of a run: its resumptions of nonzero
+# length. On a tick-clock run the failure, the restart and the resumption
+# share one instant, and the run has none.
+emitter_outages(run_dir::String, tx::DataFrame) =
+    filter(((down, resume),) -> resume > down, emitter_resumptions(run_dir, tx))
+
+# `spans`, a list of [start, stop) intervals, cut at the instants of `cuts`
+# that lie strictly inside them.
+function cut_spans(spans, cuts)
+    out = Tuple{DateTime,DateTime}[]
+    for (a, b) in spans
+        edges = sort!(unique!(DateTime[a; filter(t -> a < t < b, cuts); b]))
+        for i in 2:length(edges)
+            push!(out, (edges[i-1], edges[i]))
+        end
+    end
+    return out
 end
 
 """
@@ -852,24 +872,36 @@ end
 
 The number of whole batches the on-board recorder discarded at its ceiling:
 the whole batch content spans that each piece of the
-[`recorder_spans`](@ref) holds. In a run whose process was not
-interrupted, a piece that ends at the end of generation
-([`generation_end`](@ref)) counts the batches whose content span ends
-before it: the emitter tests its stop condition once per clock instant,
+[`recorder_spans`](@ref) holds. A span is cut where a replacement emitter
+resumed after a failure, since its first batch opens there: on a tick-clock
+run the failure, the restart and the resumption share one instant, and the
+span runs on across them.
+
+In a run whose process was not interrupted, a piece that ends at the end of
+generation ([`generation_end`](@ref)) counts the batches whose content span
+ends before it: the emitter tests its stop condition once per clock instant,
 before generating, and so leaves at an instant whose segment it has not
-generated; a batch left incomplete is not counted either. A piece that ends
-at the instant of an emitter failure counts the batch completing there,
-since the log does not tell whether it was discarded before the failure,
-also when a restart and a stop follow at that instant. A stop row of the
-emitter is a clean end whatever the sentinels say. Without one, an
-interrupted run counts the whole batch spans of every piece: the batches
-the record proves discarded, a lower bound, since the recorder may have
-discarded more before the process stopped.
+generated; a batch left incomplete is not counted either. A stop no later
+than the content end of the pre-population, the first instant of the segment
+grid at or after the mission epoch, counts every batch that ends by that
+instant: the pre-population generated them before the clock started. A piece
+that ends at the instant of an emitter failure counts the batch completing
+there, since the log does not tell whether it was discarded before the
+failure, also when a restart and a stop follow at that instant. A stop row
+of the emitter is a clean end whatever the sentinels say. Without one, an
+interrupted run counts the whole batch spans of every piece: what the record
+shows discarded up to its last instant, which is a lower bound, the batch
+completing at a failure apart, since the recorder may have discarded more
+before the process stopped.
+
+On a run that is still being written the count is provisional: the tables
+are read one after the other.
 """
 function discarded_batches(run_dir::String)
     cfg = TelemetryCore.load_run_config(run_dir)
     physics = TelemetryCore.physics_settings(cfg)
-    batch_ms = round(Int, physics.batch_size * physics.segment_duration_sec * 1000)
+    segment_ms = round(Int, physics.segment_duration_sec * 1000)
+    batch_ms = physics.batch_size * segment_ms
     g_end = generation_end(run_dir)
     emitter = lifecycle_rows(component_events(run_dir), "emitter")
     failures = DateTime[t for (t, event) in emitter if event == "down"]
@@ -877,10 +909,27 @@ function discarded_batches(run_dir::String)
     # interrupted run ends at the last instant of its record, which proves the
     # discards before it and nothing about the batch completing there.
     record_only = interrupted(run_dir) && !(!isempty(emitter) && last(emitter)[2] == "stop")
-    return sum(recorder_spans(run_dir); init = 0) do (start, stop)
-        length_ms = (stop - start).value
+    # Content end of the pre-population: the first instant of the segment
+    # grid, which starts at the payload origin, at or after the epoch.
+    origin = TelemetryCore.payload_origin(cfg)
+    epoch = TelemetryCore.mission_epoch(cfg)
+    prepopulated =
+        origin + Millisecond(cld((epoch - origin).value, segment_ms) * segment_ms)
+    # One batch grid per piece: a replacement emitter opens its first batch
+    # where it resumes.
+    tx = complete_table(joinpath(run_dir, "events_tx.csv"))
+    restarts =
+        DateTime[max(down, resume) for (down, resume) in emitter_resumptions(run_dir, tx)]
+    pieces = cut_spans(recorder_spans(run_dir), restarts)
+    return sum(pieces; init = 0) do (start, stop)
         clean_end = !record_only && stop == g_end && !(stop in failures)
-        clean_end ? max(cld(length_ms, batch_ms) - 1, 0) : fld(length_ms, batch_ms)
+        if clean_end && stop > prepopulated
+            max(cld((stop - start).value, batch_ms) - 1, 0)
+        elseif clean_end
+            fld((prepopulated - start).value, batch_ms)
+        else
+            fld((stop - start).value, batch_ms)
+        end
     end
 end
 
