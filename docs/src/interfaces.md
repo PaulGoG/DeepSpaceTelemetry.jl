@@ -346,8 +346,8 @@ directory, and `--force` settles it. Each test has its limit: the first
 compares the recorded host name with the present one, and the second the
 times of the files with the clock of the caller, so a host renamed since the
 run began, or a data root shared by machines whose clocks differ by the idle
-time, is outside what they guard. A write dated ahead of the caller's clock
-refuses the settlement. A `clock_anchor.toml` that cannot be read, empty or
+time, is outside what they guard. A write dated more than a second ahead of
+the caller's clock refuses the settlement. A `clock_anchor.toml` that cannot be read, empty or
 cut short, counts as absent, and so does the owner of a `RUN_ACTIVE` whose
 `pid` no `Int` holds. The script ends with status 0
 when a terminal sentinel stands; with status 2 (since 3.6.1) when it left

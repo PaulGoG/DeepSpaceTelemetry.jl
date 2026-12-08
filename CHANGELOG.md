@@ -142,8 +142,10 @@ than two whole hours.
   for it. The settlement stopped with a `KeyError` or an error of the
   parser, whatever `force`. A `RUN_ACTIVE` whose process ID no `Int` holds
   names no owner: the settlement stopped on it with an `InexactError`,
-  whatever `force`. A write dated ahead of the caller's clock is reported
-  as such, not as written a negative number of seconds ago.
+  whatever `force`. A write dated more than a second ahead of the caller's
+  clock is reported as such, not as written a negative number of seconds
+  ago; one dated ahead by less, as file times and the clock of a process
+  can differ by a fraction of a second, counts as a write of this moment.
   `scripts/postprocessing/complete_run.jl` refuses an option it does not
   know, and ends with status 2 and a line on the error stream when it left
   the directory to another process.

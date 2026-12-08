@@ -936,6 +936,18 @@ host refuses the settlement whatever the idle time.
 const STRANDED_IDLE_SEC = 60.0
 
 """
+    CLOCK_GRANULARITY_SEC
+
+Seconds by which a write may be dated ahead of the clock of the calling
+process before [`complete_run`](@ref) takes the two clocks to differ. File
+times and `time()` are not read from one source: a file written a moment ago
+can be dated a fraction of a second ahead of the process's reading of the
+clock, as observed on Windows. A write dated ahead by no more than this
+counts as written at this moment.
+"""
+const CLOCK_GRANULARITY_SEC = 1.0
+
+"""
     HEARTBEAT_FILES
 
 Names of the liveness files of the mission driver in a run directory, the
@@ -1339,9 +1351,10 @@ evidence only among the processes the caller sees: a supervisor in another
 container of the same host name looks gone. Each test has its limit. The
 first compares the recorded host name with the present one, so a host renamed
 since the run began leaves its supervisor to the second. The second compares
-the times of the files with the clock of the caller: a write dated ahead of
-that clock refuses the settlement, and on a data root shared by machines whose
-clocks differ by `idle_sec` or more it does not guard. `force` skips both
+the times of the files with the clock of the caller: a write dated more than
+[`CLOCK_GRANULARITY_SEC`](@ref) ahead of that clock refuses the settlement,
+and on a data root shared by machines whose clocks differ by `idle_sec` or
+more it does not guard. `force` skips both
 tests and is the caller's statement that no process owns the directory. A
 settlement of a run that is alive adds its rows to the hole feed of that run
 and closes its directory, as `RUN_ABORTED` when the run is in its mission
@@ -1446,12 +1459,15 @@ function complete_run(
     # process ID is evidence only among the processes this caller sees, and
     # a supervisor in another container of the same host name looks gone.
     if !force
+        # A write dated ahead of this clock by no more than the granularity
+        # of the two clocks is a write of this moment.
         idle = time() - newest_write(run_dir)
-        idle < 0 && throw(
+        idle < -CLOCK_GRANULARITY_SEC && throw(
             ArgumentError(
                 "[RUN] $run_id holds a write dated $(round(Int, -idle)) s ahead of the clock of this process: the clocks of its writer and of this process differ. Pass force = true once no process owns the directory.",
             ),
         )
+        idle = max(idle, 0.0)
         idle < idle_sec && throw(
             ArgumentError(
                 "[RUN] $run_id was written to $(round(Int, idle)) s ago: a supervisor may still be at work. Pass force = true once no process owns the directory.",

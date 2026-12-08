@@ -1099,6 +1099,30 @@ end
             data_root = root,
         )
         @test state() == ["RUN_ACTIVE"]
+        # File times and the clock of the process are not read from one
+        # source, and a file written a moment ago can be dated a fraction of
+        # a second ahead. Within one second a write counts as one of this
+        # moment: the idle rule refuses it as written 0 s ago, and from two
+        # seconds on it is a write dated ahead.
+        for (lead, message) in (
+            (0.5, "was written to 0 s ago"),
+            (2.25, "holds a write dated 2 s ahead of the clock of this process"),
+        )
+            strand!(heartbeats = false)
+            dated = time() + lead
+            file = Base.Filesystem.open(profile, Base.Filesystem.JL_O_WRONLY)
+            try
+                Base.Filesystem.futime(file, dated, dated)
+            finally
+                close(file)
+            end
+            @test_throws message Supervisor.complete_run(
+                run_id;
+                orig_stdout = devnull,
+                data_root = root,
+            )
+            @test state() == ["RUN_ACTIVE"]
+        end
 
         # Another process takes the directory while the settlement
         # post-processes it: the stream the settlement prints its stages to
