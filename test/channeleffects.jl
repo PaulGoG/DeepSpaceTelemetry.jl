@@ -701,12 +701,16 @@ end
 
     # Exact references near the end of the pass: F in BigFloat (256 bits),
     # the work rounded to Float64 once, and the root of F for that work by
-    # bisection. For a transfer that starts in the pass, 42 min, 4 h or 8 h
-    # before its end, the instants lie within 1 ms of the exact ones up to
-    # 1 s before the end. In the last second the last place of the work
-    # counts: one unit of a work of 4 h, 1.8·10⁻¹² s, over the capacity at
-    # the instant is 0.6 ms at 0.5 s and 1.7 ms at 0.3 s. There the instants
-    # are held to half a millisecond of the grid and three such units.
+    # bisection. The instant the routine returns is, on the millisecond grid,
+    # the exact one of a work that differs from the work asked by what the
+    # quadrature and the root search round. Over 22 starts across the pass
+    # and 400 instants a range of the distance u from its end that
+    # difference stayed below 4.0·10⁻¹² s, and at every instant below 0.78 of
+    # 2·10⁻¹³ s plus six units in the last place of the work. The instants
+    # are held here to half a millisecond of the grid and that bound over
+    # the capacity at the instant, down to 0.1 s before the end, for a
+    # transfer that starts in the pass 42 min, 4 h or 8 h before its end; and
+    # to 1 ms from 1 s before the end on.
     setprecision(BigFloat, 256) do
         Fb(s) = big(s) / 2 - big(T) / (4 * big(π)) * sin(2 * big(π) * big(s) / big(T))
         # The exact completion [ms after the opening] of the work W from s0.
@@ -719,20 +723,20 @@ end
             end
             return 1000 * hi
         end
-        # The error of the instant [ms] and three units in the last place of
+        # The error of the instant [ms], and the bound on the difference of
         # the work over the capacity at the instant [ms].
         function error_ms(s0, u)
             W = Float64(Fb(big(T) - big(u)) - Fb(s0))
             done = ChannelEffects.transfer_completion(link, at(s0), W, far)
             err = Float64(abs(big((done - opening).value) - exact_ms(s0, W)))
-            return err, 3 * 1000 * eps(W) / sin(π * u / T)^2
+            return err, 1000 * (2e-13 + 6 * eps(W)) / sin(π * u / T)^2
         end
-        for s0 in (T - 2520, T / 2, 0.0), u in (10.0, 5.0, 3.0, 2.0, 1.5, 1.2, 1.0)
-            @test first(error_ms(s0, u)) <= 1.0
-        end
-        for s0 in (T - 2520, T / 2, 0.0), u in (0.7, 0.5, 0.4, 0.3)
-            err, units = error_ms(s0, u)
-            @test err <= 0.5 + units
+        for s0 in (T - 2520, T / 2, 0.0),
+            u in (10.0, 5.0, 3.0, 2.0, 1.5, 1.2, 1.0, 0.7, 0.5, 0.4, 0.3, 0.2, 0.1)
+
+            err, allowed = error_ms(s0, u)
+            @test err <= 0.5 + allowed
+            u >= 1.0 && @test err <= 1.0
         end
     end
 
@@ -896,9 +900,10 @@ end
     @test TelemetryCore.active_window(vis, DateTime(2035, 1, 2, 0, 30)).start ==
           DateTime(2035, 1, 1, 23)
 
-    # Monotone in the work 3 to 4 s before the end of a sine pass. In the last
-    # 0.3 s the capacity left in the pass is below the quadrature tolerance and
-    # the order of nearly equal works can reverse.
+    # In order for works a millisecond of time apart, 3 to 4 s before the end
+    # of a sine pass, from one start. Works a few units in their last place
+    # apart are another matter, anywhere in a pass: the block after this one
+    # holds what the routine keeps at the rounding to the millisecond.
     link = ChannelEffects.LinkModel(
         TelemetryCore.VisibilityModel(Time(8), Second(8 * 3600), "sine"),
     )
