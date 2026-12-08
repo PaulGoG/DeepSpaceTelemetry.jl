@@ -36,8 +36,8 @@ Errors:
     one unit in the last place of the product is half a sample or more and
     the test no longer tells an integer product
   - `data_source = "external"` with a missing file, with a header that
-    names a column more than once (padding and quotes apart), or with an
-    `external_data_columns` entry absent from its header
+    names a column to be read more than once (padding and quotes apart), or
+    with an `external_data_columns` entry absent from its header
   - the retired keys of `REMOVED_CONFIG_KEYS`, rejected with the
     replacement named
   - a value that is no array where the schema holds an array of tables

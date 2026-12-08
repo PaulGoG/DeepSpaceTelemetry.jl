@@ -1363,8 +1363,10 @@ record, remove the marker of the supervisor or place its sentinel, and the
 tables left are then those of an interrupted run, written by the supervisor
 or by the settlement, under `RUN_COMPLETE`. A settlement begun while the
 supervisor post-processes is not handed back: both write the products of the
-run as it ended, and `RUN_COMPLETE` can stand while the settlement still
-writes. An owner record names a host and a process ID: a settlement made in
+run as it ended, and `RUN_COMPLETE` can stand while either still writes. A
+settlement still at work when the supervisor has written its tables writes
+its own over them: the hand-over returns the sentinels, not what was
+written. An owner record names a host and a process ID: a settlement made in
 the process of the supervisor itself, or by a process of another container
 that shares the host name and the process ID, carries an equal record and is
 not told apart. A settlement made by release 3.6.0 or earlier does not look
