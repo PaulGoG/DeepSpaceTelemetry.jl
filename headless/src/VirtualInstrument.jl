@@ -228,7 +228,8 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     end
     samples = Matrix{Float32}(undef, DataFrames.nrow(df), length(columns))
     for (j, name) in enumerate(columns)
-        place = findfirst(==(name), header)
+        # A column without a name is not asked for by name.
+        place = isempty(name) ? nothing : findfirst(==(name), header)
         place === nothing && TelemetryCore.config_error(
             "[CONFIG] External data CSV at $resolved lacks the column $name.",
         )

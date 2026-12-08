@@ -283,6 +283,12 @@ end
         samples, names = VirtualInstrument.read_external_series(unnamed)
         @test names == [TelemetryCore.PAYLOAD_COLUMN_DEFAULT]
         @test vec(samples) == Float32.(0:7)
+        # A column without a name is not asked for by name: an empty name in
+        # the list is an absent column, also over two columns without one.
+        @test_throws "[CONFIG] External data CSV at $unnamed lacks the column" VirtualInstrument.read_external_series(
+            unnamed,
+            [""],
+        )
         # The header is the one the parser reads: empty lines before it are
         # passed over, the delimiter is detected, a line may end in a
         # carriage return alone, and a quoted name may hold a line break. A

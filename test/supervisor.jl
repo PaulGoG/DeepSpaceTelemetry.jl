@@ -1203,6 +1203,56 @@ end
         @test state() == ["RUN_COMPLETE"]
         @test !isfile(joinpath(run_dir, "delivery_delay.csv"))
         @test filesize(log_path) == before
+        # Each condition of the stranded test refuses by itself: a terminal
+        # sentinel placed, or the sentinel of the owner removed, inside the
+        # judgment. Nothing else changes in the directory.
+        for (change, left) in (
+            (() -> touch(joinpath(run_dir, "RUN_ABORTED")), ["RUN_ABORTED", "RUN_ACTIVE"]),
+            (
+                () -> touch(joinpath(run_dir, "RUN_COMPLETE")),
+                ["RUN_ACTIVE", "RUN_COMPLETE"],
+            ),
+            (() -> rm(joinpath(run_dir, "RUN_ACTIVE")), String[]),
+        )
+            strand!(heartbeats = false)
+            unchanged = filesize(log_path)
+            @test_throws "is no longer stranded" Supervisor.complete_run(
+                run_id;
+                idle_sec = Interleaving(change),
+                orig_stdout = devnull,
+                data_root = root,
+            )
+            @test state() == left
+            @test !isfile(joinpath(run_dir, "delivery_delay.csv"))
+            @test filesize(log_path) == unchanged
+        end
+        # A sentinel this process may neither read nor write names no owner
+        # and stops a forced settlement where it takes the directory, with
+        # the error of the system; nothing is written before. (Skipped where
+        # the system does not deny it: on Windows, and for the superuser.)
+        strand!(heartbeats = false)
+        closed = joinpath(run_dir, "RUN_ACTIVE")
+        chmod(closed, 0o000)
+        refused = try
+            read(closed)
+            false
+        catch e
+            e isa SystemError
+        end
+        if refused
+            unchanged = filesize(log_path)
+            @test_throws SystemError Supervisor.complete_run(
+                run_id;
+                force = true,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+            @test state() == ["RUN_ACTIVE"]
+            @test filesize(log_path) == unchanged
+        else
+            @info "A sentinel that cannot be written: skipped, the permission bits do not deny it here."
+        end
+        chmod(closed, 0o600)
     end
 end
 
@@ -1253,6 +1303,8 @@ end
         if denied
             @test Supervisor.run_owner(dir) === nothing
             @test !Supervisor.held_by_another(dir)
+        else
+            @info "A sentinel that cannot be read: skipped, the permission bits do not deny the read here."
         end
         chmod(sentinel, 0o600)
     end
