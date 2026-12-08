@@ -32,9 +32,11 @@ Errors:
   - a `sample_rate × segment_duration_sec` that is not an integer to 10⁻⁹
     (to two units in the last place of the product from 2²² samples per
     segment on, at most a quarter of a sample): the payload rows would
-    leave the grid of the row tables; and one of 2⁵² samples or more, where
-    Float64 no longer tells a product from an integer
-  - `data_source = "external"` with a missing file or with an
+    leave the grid of the row tables; and one of 2⁵¹ samples or more, where
+    one unit in the last place of the product is half a sample or more and
+    the test no longer tells an integer product
+  - `data_source = "external"` with a missing file, with a header that
+    names a column more than once (padding and quotes apart), or with an
     `external_data_columns` entry absent from its header
   - the retired keys of `REMOVED_CONFIG_KEYS`, rejected with the
     replacement named
@@ -187,10 +189,14 @@ function validate_config(cfg::AbstractDict)
     physics = physics_settings(cfg)
     segment_duration_sec = physics.segment_duration_sec
     n_samples = physics.sample_rate * segment_duration_sec
-    # From 2⁵² samples on every Float64 is an integer: the grid test could
-    # refuse nothing there, and an infinite product has no sample count.
-    n_samples < 2.0^52 || config_error(
-        "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples: a segment holds fewer than 2⁵² samples.",
+    # The product of two decimal inputs, each rounded to Float64, lies within
+    # one unit in its last place of the exact product (less than 1.5 units
+    # before the product is rounded). From 2⁵¹ samples on that unit is half a
+    # sample or more: the grid test below would refuse an integer product
+    # that came out half a sample off, and from 2⁵² on it could refuse
+    # nothing. An infinite product has no sample count.
+    n_samples < 2.0^51 || config_error(
+        "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples: a segment holds fewer than 2⁵¹ samples.",
     )
     # 10⁻⁹ of a sample, or two units in the last place of the product where
     # that is larger, from 2²² samples on: the product of two decimal inputs
@@ -208,8 +214,19 @@ function validate_config(cfg::AbstractDict)
         isfile(ext_path) || config_error(
             "[CONFIG] physics.data_source = \"external\" but external_data_path not found: $ext_path",
         )
+        header = try
+            csv_header(ext_path)
+        catch e
+            e isa SystemError || rethrow()
+            config_error(
+                "[CONFIG] physics.external_data_path cannot be read ($ext_path): $(first(split(sprint(showerror, e), '\n')))",
+            )
+        end
+        repeated = repeated_names(header)
+        isempty(repeated) || config_error(
+            "[CONFIG] The header of physics.external_data_path names a column more than once, padding and quotes apart: $(join(repeated, ", ")) ($ext_path).",
+        )
         if !isempty(physics.external_data_columns)
-            header = csv_header(ext_path)
             missing_columns = setdiff(physics.external_data_columns, header)
             isempty(missing_columns) || config_error(
                 "[CONFIG] physics.external_data_columns not found in $ext_path: $(join(missing_columns, ", ")) (header: $(join(header, ", "))).",

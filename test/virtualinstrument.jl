@@ -230,6 +230,62 @@ end
         @test_logs min_level = Logging.Warn (@test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
             comma,
         ))
+        # A row with fewer fields than the header is refused as well.
+        short = joinpath(tmp, "short.csv")
+        write(short, "Time,Amplitude\n1\n2,3\n4,5\n")
+        @test_logs min_level = Logging.Warn (@test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
+            short,
+            ["Amplitude"],
+        ))
+        # A file in an encoding the parser cannot take (UTF-16 with a
+        # byte-order mark) is reported as a fault of the file.
+        utf16 = joinpath(tmp, "utf16.csv")
+        open(utf16, "w") do io
+            write(io, 0xff, 0xfe)
+            for c in "Time,Amplitude\n" * rows
+                write(io, htol(UInt16(c)))
+            end
+        end
+        @test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
+            utf16,
+        )
+        # A header that names a column more than once, padding and quotes
+        # apart, is refused by the validation and by the reader, with the
+        # default list and with the column named: which of the two columns
+        # is meant is not for the reader to choose. The last header repeats
+        # `N`, and the parser numbers the second one `N_1`, the name of the
+        # third.
+        triples = join(("$(k),$(k + 5),$(k + 9)" for k in 0:7), "\n") * "\n"
+        for (i, (header, repeated)) in enumerate((
+            ("Amplitude ,Amplitude,Other", "Amplitude"),
+            ("\"\"\"Amplitude\"\"\",Amplitude,Other", "Amplitude"),
+            ("Amplitude,Amplitude,Other", "Amplitude"),
+            ("N,N,\"\"\"N_1\"\"\"", "N"),
+        ))
+            path = joinpath(tmp, "twin_$i.csv")
+            write(path, header * "\n" * triples)
+            message = "names a column more than once, padding and quotes apart: $repeated"
+            for columns in (String[], [repeated])
+                @test_throws message VirtualInstrument.read_external_series(path, columns)
+                cfg = valid_test_cfg()
+                cfg["physics"]["data_source"] = "external"
+                cfg["physics"]["external_data_path"] = path
+                isempty(columns) || (cfg["physics"]["external_data_columns"] = columns)
+                cfg["physics"]["sample_rate"] = 1.0
+                cfg["physics"]["segment_duration_sec"] = 2.0
+                @test_throws message with_logger(
+                    () -> TelemetryCore.validate_config(cfg),
+                    NullLogger(),
+                )
+            end
+        end
+        # Columns without a name are not repeated names: the parser numbers
+        # them, and the series is read.
+        unnamed = joinpath(tmp, "unnamed.csv")
+        write(unnamed, "Amplitude,,\n" * triples)
+        samples, names = VirtualInstrument.read_external_series(unnamed)
+        @test names == [TelemetryCore.PAYLOAD_COLUMN_DEFAULT]
+        @test vec(samples) == Float32.(0:7)
     end
 end
 

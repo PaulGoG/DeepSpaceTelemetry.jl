@@ -110,7 +110,9 @@ replay and of the figure stage (one figure at a time), both gated against
 `storage.max_ram_gb`; and the retention-prunable subset `prunable_bytes`,
 `prunable_files`: the payload scaled by the expected delivered fraction
 under the configured loss model. Metadata, event logs, metrics, masks, and
-`lost/`, where terminally lost batches land, are not prunable.
+`lost/`, where terminally lost batches land, are not prunable. A run of 2⁵³
+samples or segments or more, which the estimate cannot count, is a `[CONFIG]`
+error.
 """
 function estimate_artifacts(cfg::AbstractDict)
     sim = get(cfg, "simulation", Dict{String,Any}())
@@ -142,12 +144,16 @@ function estimate_artifacts(cfg::AbstractDict)
 
     sim_sec = mission_span_days(cfg) * 86_400.0
     total_sec_gen = sim_sec + downtime_days * 86_400.0
-    n_segments = ceil(Int, total_sec_gen / segment_duration_sec)
-    n_batches = ceil(Int, n_segments / batch_size)
-    points = n_segments * segment_duration_sec * sample_rate
-    points < maxintfloat(Float64) || config_error(
-        "[CONFIG] The run would hold $points samples, more than the storage estimate counts (2⁵³): lower physics.sample_rate or the span of the run.",
+    # Both counts are judged as Float64 before either is converted: beyond
+    # 2⁵³ the estimate no longer counts them, and beyond 2⁶³ the conversion
+    # itself would throw.
+    segments = ceil(total_sec_gen / segment_duration_sec)
+    points = segments * segment_duration_sec * sample_rate
+    (segments < maxintfloat(Float64) && points < maxintfloat(Float64)) || config_error(
+        "[CONFIG] The run would hold $points samples in $segments segments, more than the storage estimate counts (2⁵³): lower physics.sample_rate or the span of the run.",
     )
+    n_segments = Int(segments)
+    n_batches = ceil(Int, n_segments / batch_size)
     n_points = round(Int, points)
     mission_days = ceil(Int, sim_sec / 86_400.0)
     # Metrics rows are admitted on batch-count changes (≤ 4 per batch:
@@ -316,8 +322,10 @@ mitigation awareness:
 
 The same logic gates `storage.max_file_count`, and the replay and the
 figure-stage RAM estimates are each gated against `storage.max_ram_gb` (a
-mitigation-free hard budget). Every abort is a [`StorageBudgetError`](@ref). Returns
-`nothing`; called before any run directory is created.
+mitigation-free hard budget). Every abort over a budget is a
+[`StorageBudgetError`](@ref); a run the estimate cannot count is a `[CONFIG]`
+error of [`estimate_artifacts`](@ref). Returns `nothing`; called before any
+run directory is created.
 """
 function check_storage_limits(cfg::AbstractDict)
     est = estimate_artifacts(cfg)

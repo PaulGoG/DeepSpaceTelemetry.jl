@@ -37,6 +37,43 @@ the column the other reads.
 csv_column_name(field::AbstractString) = String(strip(strip(strip(field), '"')))
 
 """
+    repeated_names(names) -> Vector{String}
+
+The names that `names` holds more than once, each once, in the order of
+their first occurrence. Empty names are left out: the parser numbers the
+columns that have none.
+"""
+repeated_names(names) =
+    unique!(String[name for name in names if !isempty(name) && count(==(name), names) > 1])
+
+"""
+    file_fault(e) -> Bool
+
+Whether an exception raised while a configured CSV file is read is a fault
+of the file: rows the parser refuses (`CSV.ParseError`), a file that cannot
+be opened (`SystemError`), a header or an encoding the parser cannot take
+(`ArgumentError`). The readers turn these into `[CONFIG]` errors that name
+the file and rethrow anything else.
+"""
+file_fault(e) = e isa Union{CSV.ParseError,ArgumentError,SystemError}
+
+"""
+    schedule_duration(cell)
+
+The `DurationHours` cell of a contact-schedule CSV as hours. A column that
+holds a cell the parser cannot read as a number arrives as text, and each
+cell is then judged by itself: a decimal literal (digits with an optional
+sign, decimal point and exponent) gives its `Float64`, and any other text is
+returned as it stands, for the caller to refuse with its row. Hexadecimal
+floats, `Inf` and `NaN`, which `tryparse(Float64, cell)` would read, are no
+decimal literals. A cell that is no text is returned unchanged.
+"""
+schedule_duration(cell::AbstractString) =
+    occursin(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$", cell) ? parse(Float64, cell) :
+    String(cell)
+schedule_duration(cell) = cell
+
+"""
     csv_header(path::AbstractString) -> Vector{String}
 
 The column names of a CSV file from its first line: a byte-order mark
@@ -57,9 +94,9 @@ comma-separated, its `Start` column as text whatever the form of the cells,
 so that the instants are parsed, and reported when they do not parse, by one
 function ([`parsed_datetime`](@ref)). The header may be quoted, padded with
 spaces, or preceded by a byte-order mark. A file that cannot be read as such
-a table, one with a row of more or fewer fields than its header among them,
-is a `[CONFIG]` error. The columns and the number of rows are not checked
-here.
+a table ([`file_fault`](@ref)), one with a row of more or fewer fields than
+its header or one that cannot be opened among them, is a `[CONFIG]` error.
+The columns and the number of rows are not checked here.
 """
 function read_schedule_csv(path::AbstractString)
     return try
@@ -74,8 +111,7 @@ function read_schedule_csv(path::AbstractString)
             on_error = :error,
         )
     catch e
-        # A malformed file is the caller's error; anything else is not.
-        e isa CSV.ParseError || rethrow()
+        file_fault(e) || rethrow()
         config_error(
             "[CONFIG] contacts.schedule_csv cannot be read as a comma-separated table ($path): $(first(split(sprint(showerror, e), '\n')))",
         )
@@ -1160,6 +1196,9 @@ function event_marker_settings(cfg::AbstractDict)
         duration >= 0.0 || config_error(
             "[CONFIG] events.markers[$i].low_latency_duration_hours must be ≥ 0 (got $duration).",
         )
+        # A duration beyond the millisecond grid is refused here, where the
+        # entry is known by its index.
+        hours_period(duration, "events.markers[$i].low_latency_duration_hours")
         # The delay places the triggered period; without one it is not read.
         after = checked_number(
             get(e, "low_latency_after_hours", 0.0),
@@ -1169,6 +1208,7 @@ function event_marker_settings(cfg::AbstractDict)
         after >= 0.0 || config_error(
             "[CONFIG] events.markers[$i].low_latency_after_hours must be ≥ 0 (got $after).",
         )
+        duration > 0.0 && hours_period(after, "events.markers[$i].low_latency_after_hours")
         fraction = NaN
         if haskey(e, "low_latency_capacity_fraction")
             fraction = checked_number(
@@ -2006,11 +2046,8 @@ function contacts_settings(cfg::AbstractDict)
             # One cell that is no number makes the parser read the whole
             # column as text: each cell is judged by itself, so that the
             # error names the row that holds it.
-            cell = r.DurationHours
-            duration =
-                cell isa AbstractString ? something(tryparse(Float64, cell), cell) : cell
             hours = checked_number(
-                duration,
+                schedule_duration(r.DurationHours),
                 "contacts.schedule_csv row $i DurationHours";
                 finite = true,
             )

@@ -1188,6 +1188,14 @@ end
                 "contacts.schedule_csv row 2 DurationHours must be a number",
             ),
             (
+                "Start,DurationHours\n2035-01-01T08:00:00,0x6\n",
+                "contacts.schedule_csv row 1 DurationHours must be a number",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T08:00:00,0x1p3\n",
+                "contacts.schedule_csv row 2 DurationHours must be a number",
+            ),
+            (
                 "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T08:00:00,4.5\n2035-01-03T08:00:00,6,5\n",
                 "contacts.schedule_csv cannot be read as a comma-separated table",
             ),
@@ -1215,6 +1223,47 @@ end
                   startswith(err.msg, "[CONFIG]") &&
                   occursin(message, err.msg)
         end
+        # The cells of a duration column the parser left as text: a decimal
+        # literal is a number, and what only `tryparse(Float64, cell)` reads
+        # (hexadecimal floats, Inf, NaN) or what is no number stays text, for
+        # the caller to refuse. A cell that is no text is returned as it is.
+        for (cell, hours) in (
+            ("6", 6.0),
+            ("6.", 6.0),
+            (".5", 0.5),
+            ("+6.25", 6.25),
+            ("-1", -1.0),
+            ("1e1", 10.0),
+            ("2.5E-1", 0.25),
+        )
+            @test TelemetryCore.schedule_duration(cell) === hours
+        end
+        for cell in (
+            "0x10",
+            "0x1p3",
+            "Inf",
+            "NaN",
+            "6 h",
+            " 6",
+            "6,5",
+            "1_000",
+            "",
+            ".",
+            "e3",
+            "1e",
+        )
+            @test TelemetryCore.schedule_duration(cell) == cell
+            @test TelemetryCore.schedule_duration(cell) isa String
+        end
+        @test TelemetryCore.schedule_duration(6) === 6
+        @test TelemetryCore.schedule_duration(4.5) === 4.5
+        @test TelemetryCore.schedule_duration(missing) === missing
+        # The names a header holds more than once; columns without a name
+        # are not among them.
+        @test TelemetryCore.repeated_names(["a", "b", "a", "", "", "b", "c", "a"]) ==
+              ["a", "b"]
+        @test isempty(TelemetryCore.repeated_names(["a", "b", "", ""]))
+        @test isempty(TelemetryCore.repeated_names(String[]))
         # A row cut by a decimal comma is refused, not read as its integer
         # part under a warning of the parser.
         path = joinpath(dir, "comma.csv")
@@ -1282,16 +1331,84 @@ end
         @test_throws "[CONFIG] contacts.passes[1].duration_hours = 3.0e9 h is beyond the millisecond grid" TelemetryCore.contacts_settings(
             listed,
         )
-        # An error that is not of the file is not reported as one: a path
-        # that is no file.
-        err = try
-            TelemetryCore.read_schedule_csv(dir)
+        # The same bound by key for a low-latency period of the
+        # configuration, and for the period and the delay of a marker, each
+        # under the index of its entry.
+        periods = set(
+            valid_test_cfg(),
+            "contacts",
+            "low_latency_periods",
+            entry("start" => opening, "duration_hours" => 3.0e9),
+        )
+        @test_throws "[CONFIG] contacts.low_latency_periods[1].duration_hours = 3.0e9 h is beyond the millisecond grid" TelemetryCore.contacts_settings(
+            periods,
+        )
+        for (key, marker) in (
+            (
+                "low_latency_duration_hours",
+                entry(
+                    "time" => opening,
+                    "label" => "A",
+                    "low_latency_duration_hours" => 3.0e9,
+                ),
+            ),
+            (
+                "low_latency_after_hours",
+                entry(
+                    "time" => opening,
+                    "label" => "A",
+                    "low_latency_duration_hours" => 1.0,
+                    "low_latency_after_hours" => 3.0e9,
+                ),
+            ),
+        )
+            marked = set(valid_test_cfg(), "events", "markers", marker)
+            @test_throws "[CONFIG] events.markers[1].$key = 3.0e9 h is beyond the millisecond grid" TelemetryCore.event_marker_settings(
+                marked,
+            )
+        end
+        # A delay is not read where the marker opens no period.
+        idle = set(
+            valid_test_cfg(),
+            "events",
+            "markers",
+            entry("time" => opening, "label" => "A", "low_latency_after_hours" => 3.0e9),
+        )
+        @test only(TelemetryCore.event_marker_settings(idle)).low_latency_duration_hours ==
+              0.0
+        # Which exceptions are faults of a configured file: the rows the
+        # parser refuses, a file that cannot be opened, a header or an
+        # encoding the parser cannot take. Anything else is rethrown as it
+        # is.
+        parse_error = try
+            CSV.read(IOBuffer("a,b\n1,2,3\n"), DataFrame; on_error = :error)
             nothing
         catch e
             e
         end
-        @test err isa Exception
-        @test !(err isa ArgumentError && occursin("[CONFIG]", err.msg))
+        @test parse_error isa CSV.ParseError
+        @test TelemetryCore.file_fault(parse_error)
+        @test TelemetryCore.file_fault(SystemError("opening file", 13))
+        @test TelemetryCore.file_fault(ArgumentError("Symbol name may not contain \\0"))
+        @test !TelemetryCore.file_fault(InterruptException())
+        @test !TelemetryCore.file_fault(OutOfMemoryError())
+        @test !TelemetryCore.file_fault(MethodError(sin, ("x",)))
+        @test !TelemetryCore.file_fault(ErrorException("other"))
+        # A path that is no file, and a file in an encoding the parser cannot
+        # take (UTF-16 with a byte-order mark), are reported under the key.
+        @test_throws "[CONFIG] contacts.schedule_csv cannot be read as a comma-separated table" TelemetryCore.read_schedule_csv(
+            dir,
+        )
+        utf16 = joinpath(dir, "utf16.csv")
+        open(utf16, "w") do io
+            write(io, 0xff, 0xfe)
+            for c in "Start,DurationHours\n2035-01-01T08:00:00,6.0\n"
+                write(io, htol(UInt16(c)))
+            end
+        end
+        @test_throws "[CONFIG] contacts.schedule_csv cannot be read as a comma-separated table" TelemetryCore.contacts_settings(
+            set(valid_test_cfg(), "contacts", "schedule_csv", utf16),
+        )
     end
 end
 
@@ -1406,22 +1523,28 @@ end
     @test low isa ArgumentError && occursin("is not an integer", low.msg)
     # The allowance never reaches half a sample: from 2⁵⁰ samples on two
     # units in the last place are one half, and the bound stays at a
-    # quarter. A half-integer product is refused at 2⁵⁰ and at 2⁵¹, where it
-    # is one unit from the integer; a quarter at 2⁵⁰, one unit, is accepted.
-    for product in (2.0^50 + 0.5, 2.0^51 + 0.5)
-        @test product != round(product)
-        err = grid_error(product, 1.0)
-        @test err isa ArgumentError && occursin("is not an integer", err.msg)
-    end
+    # quarter. A half-integer product at 2⁵⁰ is refused; a quarter there,
+    # one unit from the integer, is accepted.
+    half = grid_error(2.0^50 + 0.5, 1.0)
+    @test 2.0^50 + 0.5 != round(2.0^50 + 0.5)
+    @test half isa ArgumentError && occursin("is not an integer", half.msg)
     @test grid_error(2.0^50 + 0.25, 1.0) === nothing
-    # From 2⁵² samples on every Float64 is an integer and the grid test could
-    # refuse nothing, and an infinite product has no count: both are refused
-    # before the grid test, with a message of their own. 900719925474099.3 Hz
-    # on segments of 5 s is 2⁵² + 0.5 samples, which Float64 holds as 2⁵². The
-    # largest integer below 2⁵² passes.
+    # From 2⁵¹ samples on one unit in the last place of the product is half
+    # a sample, and the product of two decimal inputs lies up to one unit
+    # from its integer: 70368744177665.1 Hz on segments of 60 s is
+    # 4 222 124 650 659 906 samples, and half a sample less in Float64. The
+    # grid test would refuse such a product although it is an integer, and
+    # from 2⁵² on it could refuse nothing; an infinite product has no count.
+    # All are refused before the grid test, with a message of their own.
+    # 900719925474099.3 Hz on segments of 5 s is 2⁵² + 0.5 samples, which
+    # Float64 holds as 2⁵². The largest integer below 2⁵¹ passes.
+    @test 70368744177665.1 * 60.0 == 4222124650659905.5
     for (rate, segment) in (
+        (2.0^51, 1.0),
+        (2.0^51 + 0.5, 1.0),
+        (70368744177665.1, 60.0),
+        (2.0^52 - 1.0, 1.0),
         (2.0^52, 1.0),
-        (2.0^52 + 1.0, 1.0),
         (900719925474099.3, 5.0),
         (2.0^53, 1.0),
         (2.0^62, 4.0),
@@ -1431,17 +1554,40 @@ end
         @test err isa ArgumentError
         @test err isa ArgumentError &&
               startswith(err.msg, "[CONFIG]") &&
-              occursin("a segment holds fewer than 2⁵² samples", err.msg)
+              occursin("a segment holds fewer than 2⁵¹ samples", err.msg)
     end
-    @test grid_error(2.0^52 - 1.0, 1.0) === nothing
-    # The storage estimate counts the samples of the run: beyond 2⁵³ it
-    # refuses, where it ended in an error of the conversion to an integer.
-    crowded = valid_test_cfg()
-    crowded["physics"]["sample_rate"] = 1.0e15
-    crowded["physics"]["segment_duration_sec"] = 1.0
-    crowded["simulation"]["speed_up"] = 8640.0
+    @test grid_error(2.0^51 - 1.0, 1.0) === nothing
+    # The storage estimate judges the samples and the segments of the run
+    # as Float64 before it converts them: from 2⁵³ on it refuses, where it
+    # ended in an error of the conversion to an integer from 2⁶³. One day of
+    # segments of 1 s holds 9 006 336 000 000 000 samples at 1.0424·10¹¹ Hz,
+    # below 2⁵³ = 9 007 199 254 740 992, and 9 008 064 000 000 000 at
+    # 1.0426·10¹¹ Hz, above it.
+    crowded(rate; speed_up = 8640.0) = begin
+        cfg = valid_test_cfg()
+        cfg["physics"]["sample_rate"] = rate
+        cfg["physics"]["segment_duration_sec"] = 1.0
+        cfg["simulation"]["speed_up"] = speed_up
+        cfg
+    end
+    counted = with_logger(NullLogger()) do
+        TelemetryCore.estimate_artifacts(crowded(1.0424e11))
+    end
+    @test counted.n_segments == 86_400
+    @test counted.n_points == 9_006_336_000_000_000
+    @test_throws "[CONFIG] The run would hold 9.008064e15 samples" TelemetryCore.estimate_artifacts(
+        crowded(1.0426e11),
+    )
     @test_throws "[CONFIG] The run would hold 8.64e19 samples" TelemetryCore.check_storage_limits(
-        crowded,
+        crowded(1.0e15),
+    )
+    # A span of more segments than an integer holds.
+    @test_throws r"\[CONFIG\] The run would hold \S+ samples in \S+ segments, more than the storage estimate counts" TelemetryCore.check_storage_limits(
+        crowded(4.0; speed_up = 1.0e30),
+    )
+    # So for a run whose samples could be counted and whose segments cannot.
+    @test_throws r"\[CONFIG\] The run would hold \S+ samples in \S+ segments, more than the storage estimate counts" TelemetryCore.estimate_artifacts(
+        crowded(1.0e-20; speed_up = 1.0e30),
     )
 end
 
