@@ -789,9 +789,10 @@ end
 
 # The emitter outages [down, resume) of a run: its resumptions of nonzero
 # length. On a tick-clock run the failure, the restart and the resumption
-# share one instant, and the run has none, unless the failure fell off the
-# segment grid (a mission epoch off the grid, a scheduled generation gap):
-# the replacement then resumes at the next instant of the grid.
+# share one instant, and the run has none, unless the replacement resumes
+# after the failure: at the next instant of the segment grid for a failure
+# off it (a mission epoch off the grid), or at the end of a scheduled
+# generation gap that covers the failure.
 emitter_outages(run_dir::String, tx::DataFrame) =
     filter(((down, resume),) -> resume > down, emitter_resumptions(run_dir, tx))
 

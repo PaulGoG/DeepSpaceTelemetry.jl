@@ -666,6 +666,26 @@ end
               [(overflow, m(0)), (m(0) + Second(30), m(6) + Second(30))]
         @test Metrology.discarded_batches(dir) == 3
     end
+    # The count rounds down to the content end of the pre-population, and a
+    # batch that is not complete there is not counted. With the payload from
+    # 05:52:30 the pre-population ends at 06:00:30, and an overflow open
+    # since 05:55:30 has discarded [05:55:30, 05:58:30) alone. With the
+    # payload from 05:50:00 it ends at the epoch, and an overflow open since
+    # 05:53:00 has discarded two batches, the third reaching to 06:02:00. So
+    # for a halt and for an emitter failure at the epoch.
+    for (origin, opened, expected) in
+        (("2035-01-01T05:52:30", m(0) - Second(270), 1), ("2035-01-01T05:50:00", m(-7), 2)),
+        ending in ("stop", "down")
+
+        mktempdir() do dir
+            snapshot(dir; origin = origin)
+            TelemetryCore.log_tx_event(dir, opened, "RECORDER", "gap_start")
+            component_event(dir, m(0), "emitter", ending)
+            component_event(dir, m(0), "receiver", "stop")
+            @test Metrology.recorder_spans(dir) == [(opened, m(0))]
+            @test Metrology.discarded_batches(dir) == expected
+        end
+    end
 end
 
 # The recorder of 0.55 days is full from 07:10 and discards batches of 10 min.
