@@ -1123,6 +1123,26 @@ end
             )
             @test state() == ["RUN_ACTIVE"]
         end
+        # With no idle time asked for, a write dated half a second ahead is a
+        # write of this moment and the directory is settled: complete, since
+        # the profile ends within 1 % of the mission span of the horizon.
+        strand!(heartbeats = false)
+        dated = time() + 0.5
+        file = Base.Filesystem.open(profile, Base.Filesystem.JL_O_WRONLY)
+        try
+            Base.Filesystem.futime(file, dated, dated)
+        finally
+            close(file)
+        end
+        with_logger(NullLogger()) do
+            Supervisor.complete_run(
+                run_id;
+                idle_sec = 0.0,
+                orig_stdout = devnull,
+                data_root = root,
+            )
+        end
+        @test state() == ["RUN_COMPLETE"]
 
         # Another process takes the directory while the settlement
         # post-processes it: the stream the settlement prints its stages to
