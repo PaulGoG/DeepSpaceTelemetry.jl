@@ -26,36 +26,44 @@ the scripts are unchanged. Some inputs that 3.6.0 took, or stopped on with
 an error of the runtime, are now refused with a `[CONFIG]` error, and some
 results change. On the tick-clock runs of the twelve shipped scenarios the
 tables, the batches, the PNG figures and the run records are byte-identical
-to those of 3.6.0, wall-clock and provenance entries apart.
+to those of 3.6.0, wall-clock and provenance entries apart. A run made from
+an input that 3.6.0 read otherwise than it was written (the rows marked
+"repeat" below) should be repeated.
 
 | 3.6.0 | 3.6.1 |
 |---|---|
-| a contact-schedule CSV with its header and no rows runs the daily contact window, without a message | refused |
-| a schedule row with more fields than the header (a duration with a decimal comma) is cut to the header under a warning of the parser, and one with fewer is refused for a missing number | both refused as rows that cannot be read |
+| a contact-schedule CSV with its header and no rows runs the daily contact window, without a message | refused; repeat |
+| a schedule row with more fields than the header (a duration with a decimal comma) is cut to the header under a warning of the parser, and one with fewer is refused for a missing number | both refused as rows that cannot be read; repeat for the first |
 | a schedule separated by semicolons or tabs is refused for the form of its instants, or, with instants given as dates, accepted and stopped later by a `MethodError` | refused: the file lacks the column `Start` |
-| `sample_rate × segment_duration_sec` of 2⁵² samples or more passes the grid test whatever it is, and an infinite one ends in an `InexactError`; so do a run of 2⁶³ samples in the storage estimate and a contact duration of 2⁶³ ms | refused with a `[CONFIG]` error: a segment from 2⁵² samples, a run from 2⁵³ samples, a duration from 2⁵³ ms |
-| an external series whose header pads `Amplitude` with spaces is refused when it is read if the column is named; under the default column list its first column is ingested in place of `Amplitude`, without a message | the column `Amplitude` is read; a run made from such a file under the default list is repeated |
-| a row of the external series with more fields than its header (a decimal comma) is read by its first fields under a warning of the parser | refused |
-| `Metrology.discarded_batches` counts one batch too many for some runs whose emitter was restarted inside a recorder overflow, and one too few for a run halted at its epoch after a pre-population that ended in overflow | the batches the emitter discarded; the batch that completes at the instant of a later emitter failure is counted whether or not it was discarded, as before |
+| a schedule that cannot be opened, or in an encoding the parser cannot take (UTF-16), stops with a `SystemError` or an `ArgumentError` that does not name the key | refused with a `[CONFIG]` error under `contacts.schedule_csv` |
+| `sample_rate × segment_duration_sec` between 2⁵¹ and 2⁵² samples is refused as not an integer where Float64 holds the integer product half a sample off, and from 2⁵² passes the grid test whatever it is; an infinite product ends in an `InexactError`, as do a run of 2⁶³ samples in the storage estimate and a contact or low-latency duration of 2⁶³ ms | refused with a `[CONFIG]` error: a segment from 2⁵¹ samples, a run from 2⁵³ samples or segments, a duration from 2⁵³ ms |
+| an external series whose header pads `Amplitude` with spaces is refused when it is read if the column is named; under the default column list its first column is ingested in place of `Amplitude`, without a message | the column `Amplitude` is read; repeat a run made under the default list |
+| of two columns of an external series whose names differ by padding or quotes at most, one is read: the first of two named `Amplitude`, the second of `Amplitude ` and `Amplitude` | refused by the validation and by the reader |
+| a row of the external series with more fields than its header (a decimal comma) is read by its first fields under a warning of the parser | refused; repeat |
+| `Metrology.discarded_batches` counts one batch too many for some runs whose emitter was restarted inside a recorder overflow, and one too few for some runs halted at the mission epoch after a pre-population that ended in overflow (and, with the epoch off the segment grid, for an emitter failure there) | the batches the emitter discarded; the batch that completes at the instant of a later emitter failure is counted whether or not it was discarded, as before |
 | a supervisor whose directory a settlement closed while the run was alive writes the tables of an interrupted run and leaves `RUN_COMPLETE` alone | it withdraws the sentinel of the settlement before it post-processes, and names the settlement in `supervisor.log` |
 | `complete_run` stops with a `KeyError` on an empty `clock_anchor.toml`, and reports a write dated ahead of its clock as written a negative number of seconds ago | the anchor counts as absent; the write is named as dated ahead |
-| `complete_run.jl` ignores an option it does not know | refused with the usage line |
+| `complete_run.jl` ignores an option it does not know | refused with the usage line; a settlement that leaves the directory to another process, which 3.6.0 never did, ends with status 2 |
 | the loss label of a session figure is placed by an estimate of its width: beside a period label in capitals it overlaps the note, and with a count of three digits it crosses the end-of-run rule where a gap would hold it | placed by the width it is drawn at |
 | the note of a low-latency period runs under the loss label, or out of the axis, when the period label is long | the period label is cut, with an ellipsis, to the room left of the loss label |
 | a session figure of a window that holds fewer than two whole hours carries one tick label or none | ticks every 30, 20, 15, 10, 5, 2 or 1 min (or seconds), three at least |
+| `PlotTheme.annotation_width`, `PlotTheme.annotation_fraction` and `PlotTheme.AXIS_WIDTH_SHARE` estimate the width of an in-axis text | removed: `PlotTheme.text_width` and `PlotTheme.annotation_share` measure it |
 
 A run that a second process settled while it was alive, with `force` or from
-where its supervisor was not seen, is recognised under 3.6.0 by its log
-alone: `supervisor.log` holds the lines of the settlement ("Completing a
-stranded run") followed by those of the supervisor's own post-processing,
+where its supervisor was not seen, is recognised under 3.6.0 by its log and
+its tables: `supervisor.log` holds the lines of the settlement ("Completing
+a stranded run") followed by those of the supervisor's own post-processing,
 the directory holds tables under names ending in `#1`, and its terminal
-sentinel is `RUN_COMPLETE`. Its delivery table and its alert-latency table
-took the last instant of the record for the end of the run, and its hole
-feed holds the rows of the settlement. Such a run is repeated. Under 3.6.1
-the tables are those of the run and the log names the settlement; the rows
-in the hole feed remain, so the run is repeated where a consumer follows
-it. The limits of this hand-over are stated with the lifecycle of a run
-directory ([Availability Window & Lifecycle Sentinels](@ref)).
+sentinel is `RUN_COMPLETE`. Where the settlement had ended before the
+mission phase did, its delivery table and its alert-latency table took the
+last instant of the record for the end of the run; in either case its hole
+feed holds the rows of the settlement. Such a run should be repeated. Under
+3.6.1 the tables are those of the run and the log names the settlement; the
+rows in the hole feed remain, so the run should be repeated where a consumer
+follows it. A settlement made by 3.6.0 on a run of 3.6.1 does not take part
+in this hand-over: a directory is settled with the release that ran it, or a
+later one. The limits of the hand-over are stated with the lifecycle of a
+run directory ([Availability Window & Lifecycle Sentinels](@ref)).
 
 The statement of the accuracy of the transfer instants is corrected
 ([Link Capacity and the 24-Hour Requirement](@ref)): for a transfer that

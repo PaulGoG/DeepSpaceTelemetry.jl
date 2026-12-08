@@ -11,10 +11,11 @@ defects of the session figures. On the tick-clock runs of the twelve shipped
 scenarios the tables, the batches with their metadata, the PNG figures and
 the run records are byte-identical to those of 3.6.0, wall-clock and
 provenance entries apart; the PDF figures, which carry their date of
-creation, and the logs are not compared. The corrections concern runs with a
-component failure or a settlement, inputs that are now refused or read
-otherwise, and figures of halted low-latency periods, of long period labels
-and of windows that hold fewer than two whole hours.
+creation, the logs and the copy of the resolved manifest are not compared.
+The corrections concern runs with a component failure or a settlement,
+inputs that are now refused or read otherwise, and figures of halted
+low-latency periods, of long period labels and of windows that hold fewer
+than two whole hours.
 
 ### Fixed
 - `Metrology.discarded_batches` counts the batches of one batch grid at a
@@ -26,63 +27,81 @@ and of windows that hold fewer than two whole hours.
   overflow could show one batch too many: with batches of 10 min, an
   overflow from 07:10, a failure at 07:25 and a halt at 07:45, three where
   the emitter discarded two. The span is now cut at every resumption. A
-  halt, or an emitter failure, at the mission epoch after a pre-population
-  that ended in overflow showed one batch too few: the batches that end by
-  the content end of the pre-population are counted in full, also where the
-  epoch lies off the segment grid. `Metrology.recorder_spans` and the
-  figures drawn from it are unchanged.
+  halt at the mission epoch after a pre-population that ended in overflow
+  showed one batch too few where a batch of the overflow ended at the epoch
+  or, with the epoch off the segment grid, between it and the content end of
+  the pre-population; an emitter failure at an epoch off the grid did so in
+  the second case. The batches that end by the content end of the
+  pre-population are now counted, and no batch after them.
+  `Metrology.recorder_spans` and the figures drawn from it are unchanged.
 - A supervisor whose run directory a settlement closed while the run was
   alive (`Supervisor.complete_run` with `force`, or from where the
   supervisor's process is not seen) no longer writes the tables of an
-  interrupted run. It post-processed under the `RUN_ABORTED` of the
-  settlement, so that `Due` in `delivery_delay.csv` and the censoring of
-  `alert_latency.csv` ended at the last instant of the record, and then
-  removed that sentinel: the directory ended with `RUN_COMPLETE` alone, and
-  nothing but the log told it from an undisturbed one. At the end of its
-  mission phase the supervisor now withdraws a terminal sentinel it finds,
-  writes `RUN_ACTIVE` again under its own record, and reports the settlement
-  in `supervisor.log`. A settlement that finds another process's record in
-  `RUN_ACTIVE` when it ends leaves the directory to that process, and one
-  that finds the supervisor's record in `RUN_POSTPROCESSING` after it has
-  judged the directory refuses it. The rows such a settlement added to the
-  hole feed remain, its tables remain as `#1` copies, and a consumer that
-  acted on the `RUN_ABORTED` while it stood has read a record cut short: the
-  run is repeated where a consumer follows it. The hand-over is made of file
-  operations without a lock. It does not cover a settlement made in the
-  supervisor's own process, nor one whose judgment falls within the same
-  milliseconds as the end of the mission phase; and what the supervisor
-  does not write itself, the figures of a run started without them, stays
-  that of the settlement.
+  interrupted run. Where the settlement had ended before the mission phase
+  did, the supervisor post-processed under its `RUN_ABORTED`, so that `Due`
+  in `delivery_delay.csv` and the censoring of `alert_latency.csv` ended at
+  the last instant of the record, and then removed that sentinel: the
+  directory ended with `RUN_COMPLETE` alone, told from an undisturbed one by
+  its log and by the tables of the settlement, kept under names ending in
+  `#1`. At the end of its mission phase the supervisor now withdraws a
+  terminal sentinel it finds, writes `RUN_ACTIVE` again under its own
+  record, and reports the settlement in `supervisor.log`. A settlement that
+  finds another process's record in `RUN_ACTIVE` when it ends leaves the
+  directory to that process, and one that sees the supervisor's record
+  appear in `RUN_POSTPROCESSING` between finding the directory stranded and
+  taking it refuses it. The rows such a settlement added to the hole feed
+  remain, its tables remain as `#1` copies, and a consumer that acted on the
+  `RUN_ABORTED` while it stood has read a record cut short: such a run
+  should be repeated where a consumer follows it. The hand-over is made of
+  file operations without a lock: it limits the damage of a settlement
+  forced on a run that is alive and does not exclude it. Outside it lie a
+  settlement whose judgment, or whose end, falls within the same
+  milliseconds as the end of the mission phase; one that carries an equal
+  owner record, made in the supervisor's own process or by a process of
+  another container with the same host name and process ID; and one made by
+  3.6.0 or earlier, which does not look at the owner when it ends. What the
+  supervisor does not write itself, the figures of a run started without
+  them, stays that of the settlement.
 - A contact-schedule CSV (`contacts.schedule_csv`) is refused, with a
   `[CONFIG]` error, when it holds its header and no rows, when a row has
   more or fewer fields than the header, or when it is not comma-separated.
-  A file without rows ran the daily contact window without a message. A
+  A file without rows ran the daily contact window without a message, and a
   duration typed with a decimal comma was read as its integer part under a
-  warning of the parser. A file separated by semicolons or tabs was refused
+  warning of the parser: a run made from either file should be repeated. A
+  file separated by semicolons or tabs was refused
   for the form of its instants or, with instants given as dates, accepted by
   the validation and stopped by a `MethodError` when the run snapshot was
   written; a header that named no `Start` column under a quoted comma, a
-  doubled quote or a no-break space ended in an error of the parser. A
-  duration that is no number is reported at its row.
+  doubled quote or a no-break space ended in an error of the parser. A file
+  that cannot be opened, or in an encoding the parser cannot take (UTF-16),
+  stopped with a `SystemError` or an `ArgumentError` that did not name the
+  key, and is refused with the same `[CONFIG]` error. A duration that is no
+  number is reported at its row.
 - An external series (`physics.external_data_path`) is read by the column
   names that the validation of its header accepts: padding, a no-break space
   and surrounding quotes do not count. With the default
   `physics.external_data_columns = []` the reader did not find `Amplitude`
   under a header such as `Time, Amplitude` and took the first column in its
   place, without a message: the payload of the run was the time column. A
-  run made from such a file is repeated. With the column named, the
-  validation accepted the file and the reader refused it. A row of the
-  series with more or fewer fields than its header is refused; a decimal
-  comma entered the payload as its integer part under a warning of the
-  parser.
-- `physics.sample_rate × physics.segment_duration_sec` of 2⁵² samples or
-  more, or an infinite product, is refused with a `[CONFIG]` error. From
-  2⁵² on every Float64 is an integer, so the grid test passed any product,
-  and an infinite one ended in an `InexactError`. The storage estimate
-  refuses a run of 2⁵³ samples or more, where it ended in an `InexactError`
-  from 2⁶³. A contact or low-latency duration of 2⁵³ ms or more is refused
-  by its key; durations up to 2⁶³ ms were taken, and longer ones ended in an
-  `InexactError`.
+  run made from such a file should be repeated. With the column named, the
+  validation accepted the file and the reader refused it. A header that
+  names a column more than once, padding and quotes apart, is refused by the
+  validation and by the reader: of two columns named `Amplitude` the first
+  was read, and of `Amplitude ` and `Amplitude` the second. A row of the
+  series with more fields than its header is refused: a decimal comma
+  entered the payload as its integer part under a warning of the parser,
+  and a run made from such a file should be repeated.
+- `physics.sample_rate × physics.segment_duration_sec` of 2⁵¹ samples or
+  more, or an infinite product, is refused with a `[CONFIG]` error. The
+  product of two decimal inputs lies up to one unit in its last place from
+  its integer, and from 2⁵¹ on that unit is half a sample: between 2⁵¹ and
+  2⁵² the grid test refused, as not an integer, an integer product that
+  Float64 holds half a sample off (70368744177665.1 Hz on segments of 60 s);
+  from 2⁵² on it passed any product; and an infinite one ended in an
+  `InexactError`. The storage estimate refuses a run of 2⁵³ samples or
+  segments or more, where it ended in an `InexactError` from 2⁶³. A contact
+  or low-latency duration of 2⁵³ ms or more is refused by its key; durations
+  up to 2⁶³ ms were taken, and longer ones ended in an `InexactError`.
 - `Supervisor.complete_run` treats a `clock_anchor.toml` that cannot be read
   as absent: a process stopped while writing it leaves it empty or cut
   short, and `TelemetryCore.load_clock_anchor` now throws an `ArgumentError`
@@ -90,14 +109,16 @@ and of windows that hold fewer than two whole hours.
   parser, whatever `force`. A write dated ahead of the caller's clock is
   reported as such, not as written a negative number of seconds ago.
   `scripts/postprocessing/complete_run.jl` refuses an option it does not
-  know, and says so when the directory was left to another process.
+  know, and ends with status 2 and a line on the error stream when it left
+  the directory to another process.
 - The loss labels of the mission figures are placed by the width they are
   drawn at, measured in the face of the theme, against the axis as laid
   out. The width was estimated at half an em a character against an assumed
-  share of the figure for the axis. As a share of the axis the estimate was
-  13 % short for the note of a period label in capitals, which the loss
-  label of a halted low-latency window then overlapped by 29 units, and 5 to
-  16 % long for text in lower case, so that a count of three digits was set
+  share of the figure for the axis. The note of a period label in capitals
+  was taken for 58 % of the axis and is drawn over 66 %, so that the loss
+  label of a halted low-latency window overlapped it by 29 units. Text in
+  lower case was taken for wider than it is ("2 lost this session" for 20 %
+  of the axis, drawn over 17 %), so that a count of three digits was set
   across the end-of-run rule beside a gap that would have held it.
 - The note of a low-latency period no longer runs under the loss label or
   out of the axis. Where the whole note leaves the loss label no place, the
@@ -113,19 +134,25 @@ and of windows that hold fewer than two whole hours.
 ### Changed
 - The accuracy of the transfer instants is stated as measured against
   references in extended precision (manual, "Link Capacity and the 24-Hour
-  Requirement"). For a transfer that starts in the pass where it completes,
-  on an 8 h `sine` pass, the instants lie within 1 ms of the exact ones up
-  to 1 s before the end of the pass (largest error found 0.64 ms, of which
-  0.5 ms is the grid), within 1.4 ms up to 0.5 s, 3.3 ms up to 0.3 s and
-  17 ms up to 0.1 s; a transfer of a minute of work stays within 0.5 ms up
-  to 0.3 s. The statement of 3.4.0, 1 ms up to 0.3 s before the end, holds
-  for such short transfers only: the work is a Float64, and one unit in the
-  last place of a work of four hours, 1.8·10⁻¹² s, is 1.7 ms of time at
-  0.3 s. The instants do not increase with the work at the level of its
-  last place: two works a few units apart, whose exact instants lie on both
-  sides of the rounding to the millisecond, can complete one millisecond
-  apart in the reverse order anywhere in a pass, where 3.4.0 named the last
-  0.3 s. No instant changes.
+  Requirement"). The instant returned is, on the millisecond grid, the exact
+  one of a work that differs from the work asked by what the quadrature and
+  the root search round: by up to 4·10⁻¹² s for works of up to four hours
+  and 1.2·10⁻¹³ s for a minute of work, over 22 starts across an 8 h `sine`
+  pass and 400 instants a range of the distance from its end. That
+  difference, over the capacity at the instant, is the error of the instant.
+  For a transfer that starts in the pass where it completes the instants lie
+  within 1 ms of the exact ones up to 1 s before the end of the pass
+  (largest error found 0.64 ms, of which 0.5 ms is the grid); in the last
+  second the largest errors found were 1.4 ms down to 0.5 s, 3.3 ms down to
+  0.3 s and 20 ms down to 0.1 s. The statement of 3.4.0, 1 ms up to 0.3 s
+  before the end, holds for a transfer of a minute of work (largest error
+  found 0.46 ms). A transfer carried over whole passes has a larger work
+  with a coarser last place: over seven passes the largest errors found
+  were 0.9 ms down to 1 s and 2.3 ms down to 0.5 s. The instants do not
+  increase with the work at the level of its last place: two works a few
+  units apart, whose exact instants lie on both sides of the rounding to
+  the millisecond, can complete one millisecond apart in the reverse order
+  anywhere in a pass, where 3.4.0 named the last 0.3 s. No instant changes.
 - `Metrology.discarded_batches` documents its count for an interrupted run
   as a lower bound except for the batch that completes at an emitter
   failure, which it counts, and the count of a run still being written as
