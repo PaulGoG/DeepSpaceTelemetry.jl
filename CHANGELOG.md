@@ -87,10 +87,17 @@ than two whole hours.
   validation accepted the file and the reader refused it. A header that
   names a column more than once, padding and quotes apart, is refused by the
   validation and by the reader: of two columns named `Amplitude` the first
-  was read, and of `Amplitude ` and `Amplitude` the second. A row of the
-  series with more fields than its header is refused: a decimal comma
-  entered the payload as its integer part under a warning of the parser,
-  and a run made from such a file should be repeated.
+  was read, and of `Amplitude ` and `Amplitude` the second. Both judge the
+  header as the parser reads it, whatever the delimiter and wherever the
+  header row stands. The validation split the first line on commas: it did
+  not find a column named in `physics.external_data_columns` when the file
+  is separated by semicolons or tabs, begins with an empty line or ends its
+  lines with a carriage return alone, and refused a configuration whose
+  series the reader reads. Malformed quoting in the header row is a
+  `[CONFIG]` error of the validation. A row of the series with more fields
+  than its header is refused: a decimal comma entered the payload as its
+  integer part under a warning of the parser, and a run made from such a
+  file should be repeated.
 - `physics.sample_rate × physics.segment_duration_sec` of 2⁵¹ samples or
   more, or an infinite product, is refused with a `[CONFIG]` error. The
   product of two decimal inputs lies up to one unit in its last place from
