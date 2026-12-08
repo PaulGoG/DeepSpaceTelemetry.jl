@@ -281,7 +281,8 @@ function embed_schedule_csv!(cfg::AbstractDict)
     passes = Any[
         Dict{String,Any}(
             "start" => String(r.Start),
-            "duration_hours" => Float64(r.DurationHours),
+            "duration_hours" =>
+                Float64(TelemetryCore.schedule_duration(r.DurationHours)),
         ) for r in eachrow(table)
     ]
     cfg["contacts"] = merge(
@@ -952,6 +953,31 @@ owner_record() = sprint(
     io -> TOML.print(io, Dict{String,Any}("host" => gethostname(), "pid" => getpid())),
 )
 
+# The owner a record text names, as (; host, pid), or `nothing` for a text
+# that is not of the form owner_record writes: `host` a string, `pid` a
+# positive integer, a Boolean not being one.
+function parsed_owner(text::AbstractString)
+    record = TOML.tryparse(text)
+    record isa AbstractDict || return nothing
+    host = get(record, "host", nothing)
+    pid = get(record, "pid", nothing)
+    (host isa AbstractString && pid isa Integer && !(pid isa Bool) && pid > 0) ||
+        return nothing
+    return (; host = String(host), pid = Int(pid))
+end
+
+# The owner of `record`, and an ArgumentError for a text that names none: a
+# record handed over by a caller is checked before anything is written.
+function checked_owner(record::AbstractString)
+    owner = parsed_owner(record)
+    owner === nothing && throw(
+        ArgumentError(
+            "[RUN] Not an owner record (host, pid), as owner_record writes it: $(repr(first(record, 80))).",
+        ),
+    )
+    return owner
+end
+
 """
     run_owner(run_dir::String) -> Union{Nothing,NamedTuple}
 
@@ -963,13 +989,7 @@ being one): a run of a release before 3.6.0, or a sentinel placed by hand.
 function run_owner(run_dir::String)
     path = joinpath(run_dir, "RUN_ACTIVE")
     isfile(path) || return nothing
-    record = TOML.tryparsefile(path)
-    record isa AbstractDict || return nothing
-    host = get(record, "host", nothing)
-    pid = get(record, "pid", nothing)
-    (host isa AbstractString && pid isa Integer && !(pid isa Bool) && pid > 0) ||
-        return nothing
-    return (; host = String(host), pid = Int(pid))
+    return parsed_owner(read(path, String))
 end
 
 """
@@ -1059,12 +1079,12 @@ end
 # wrote `record` (owner_record), by default this process under the name its
 # host has now. A process passes the record it wrote, so that a host renamed
 # since then does not make it a stranger to its own directory. An absent,
-# empty or unreadable sentinel names none.
+# empty or unreadable sentinel names none. A `record` that names no owner is
+# an ArgumentError.
 function held_by_another(run_dir::String, record::AbstractString = owner_record())
+    mine = checked_owner(record)
     owner = run_owner(run_dir)
-    owner === nothing && return false
-    mine = TOML.parse(record)
-    return !(owner.host == mine["host"] && owner.pid == mine["pid"])
+    return owner !== nothing && owner != mine
 end
 
 """
@@ -1084,9 +1104,12 @@ the tables of the settlement are kept as `#1` copies. Where no terminal
 sentinel stands but `RUN_ACTIVE` names another process, a settlement holds
 the directory: `RUN_ACTIVE` is written again, with a warning, and the
 settlement leaves the directory when it ends ([`finish_settlement!`](@ref)).
-The rows a settlement added to the hole feed remain in either case.
+The rows a settlement added to the hole feed remain in either case. A
+`record` that names no owner is an `ArgumentError`, before anything is
+written.
 """
 function reclaim_run!(run_dir::String, record::AbstractString = owner_record())
+    checked_owner(record)
     sentinel(name) = joinpath(run_dir, name)
     write(sentinel("RUN_POSTPROCESSING"), record)
     settled = filter(name -> isfile(sentinel(name)), ["RUN_ABORTED", "RUN_COMPLETE"])
@@ -1142,7 +1165,9 @@ process other than the one that wrote `record`, the owner record the
 settlement wrote when it took the directory: where a supervisor that reached
 the end of its mission phase ([`reclaim_run!`](@ref)), or a second
 settlement, has written its own record meanwhile, the directory is left to
-that process as it stands, with a warning, and `:left` is returned.
+that process as it stands, with a warning, and `:left` is returned. A
+`record` that names no owner is an `ArgumentError`, before anything is
+written.
 """
 function finish_settlement!(
     run_dir::String,
@@ -1300,21 +1325,28 @@ phase ends, post-processes the run as it ended it and names the settlement in
 its log ([`reclaim_run!`](@ref)); the rows in the hole feed stay, and a
 consumer that acted on the `RUN_ABORTED` while it stood has read a record cut
 short, so a run that was settled while alive is repeated where a consumer
-follows it. This hand-over is made of file operations without a lock and has
-its limits. A settlement made in the process of the supervisor itself carries
-the same record and is not told apart from it. A settlement whose judgment
-and the end of the mission phase fall within the same milliseconds can still
-take the directory, and the supervisor then writes the tables of an
-interrupted run. What the supervisor does not write itself, the figures of a
-run started without them, stays that of the settlement. A settlement refuses
-a directory whose supervisor wrote its record into `RUN_POSTPROCESSING` while
-the directory was judged. The
-snapshot of the run is read before anything is judged or written, and the
-end of the mission phase is judged before anything is written, so a
-directory whose snapshot cannot be read, or whose profile cannot be read
-where the judgment turns on it (no heartbeat file, no `RUN_POSTPROCESSING`),
-stays as it was found. The settlement then holds the directory under its
-own owner record and leaves its sentinels through
+follows it. This hand-over is made of file operations without a lock: it
+limits the damage of a settlement forced on a run that is alive and does not
+exclude it. Each side reads the sentinels and then acts on what it read.
+Where the judgment of a settlement, or its end
+([`finish_settlement!`](@ref)), falls within the same milliseconds as the
+end of the mission phase, the settlement can still place its sentinel and
+remove the marker of the supervisor, which then writes the tables of an
+interrupted run under a log that says it did not. An owner record names a
+host and a process ID: a settlement made in the process of the supervisor
+itself, or by a process of another container that shares the host name and
+the process ID, carries an equal record and is not told apart. A settlement
+made by release 3.6.0 or earlier does not look at the owner when it ends.
+What the supervisor does not write itself, the figures of a run started
+without them, stays that of the settlement. A settlement refuses a
+directory in which the record of the supervisor appeared in
+`RUN_POSTPROCESSING` after the settlement found the directory stranded and
+before it took it. The snapshot of the run is read before anything is judged
+or written, and the end of the mission phase is judged before anything is
+written, so a directory whose snapshot cannot be read, or whose profile
+cannot be read where the judgment turns on it (no heartbeat file, no
+`RUN_POSTPROCESSING`), stays as it was found. The settlement then holds the
+directory under its own owner record and leaves its sentinels through
 [`finish_settlement!`](@ref). Should it fail in between, in a directory
 that cannot be written, that record remains in `RUN_ACTIVE`: the same
 process then settles the directory with `force`, another one once this
@@ -1343,6 +1375,11 @@ function complete_run(
             "[RUN] $run_id is not stranded: complete_run settles a run directory that holds RUN_ACTIVE and neither RUN_COMPLETE nor RUN_ABORTED.",
         ),
     )
+    # The marker is read here, with the stranded test, and again before
+    # anything is written: a record that appears in between is that of a
+    # supervisor whose mission phase ended while the directory was judged.
+    marker = sentinel("RUN_POSTPROCESSING")
+    returned = isfile(marker) && filesize(marker) > 0
     # The snapshot first: a directory whose snapshot cannot be read is left
     # as it was found, before anything is judged or written.
     cfg = TelemetryCore.load_run_config(run_dir)
@@ -1396,8 +1433,6 @@ function complete_run(
     # end, whatever the profile or an empty marker says. A marker with
     # content is the supervisor's own record that its driver had returned: a
     # heartbeat file beside it is one that could not be removed.
-    marker = sentinel("RUN_POSTPROCESSING")
-    returned = isfile(marker) && filesize(marker) > 0
     driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
     ended = !driver_killed && (isfile(marker) || mission_ended(run_dir, anchor))
     # A supervisor that reached the end of its mission phase while the

@@ -1127,6 +1127,29 @@ end
             )
             @test !occursin("ettled as", added)
         end
+        # The supervisor ends while the settlement post-processes: the stream
+        # places the terminal sentinel of the supervisor, the one the
+        # settlement is not about to write. The settlement withdraws its own
+        # and says so; it reports no settled run. So for a mission phase
+        # that did not end and for one that did.
+        for (heartbeats, other) in ((true, "RUN_COMPLETE"), (false, "RUN_ABORTED"))
+            strand!(heartbeats = heartbeats)
+            before = filesize(log_path)
+            stream = TakingStream(joinpath(run_dir, other), "", false)
+            with_logger(NullLogger()) do
+                Supervisor.complete_run(
+                    run_id;
+                    force = true,
+                    orig_stdout = stream,
+                    data_root = root,
+                )
+            end
+            @test stream.taken
+            @test state() == [other]
+            added = String(read(log_path)[(before+1):end])
+            @test occursin("the settlement has withdrawn its own", added)
+            @test !occursin("ettled as", added)
+        end
     end
 end
 
@@ -1544,6 +1567,45 @@ end
     end
 end
 
+@testset "The mission phase ends under the record the supervisor wrote" begin
+    # execute_mission! hands the record of its caller to the reclaim. A
+    # supervisor whose host was renamed after it took the directory finds its
+    # own record in RUN_ACTIVE: it warns of no settlement, leaves RUN_ACTIVE
+    # as it wrote it and writes that record into the marker.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        plan = with_logger(NullLogger()) do
+            Supervisor.mission_plan(cfg; run_id = "TEST_RUN_owner_pid$(getpid())")
+        end
+        run_dir = TelemetryCore.setup_run_dir(plan.run_id; cfg = plan.cfg, data_root = root)
+        renamed = sprint(
+            io -> TOML.print(
+                io,
+                Dict{String,Any}("host" => gethostname() * "-before", "pid" => getpid()),
+            ),
+        )
+        write(joinpath(run_dir, "RUN_ACTIVE"), renamed)
+        logs = Test.TestLogger(min_level = Logging.Warn)
+        with_logger(logs) do
+            Supervisor.execute_mission!(
+                plan,
+                run_dir,
+                devnull;
+                figures = false,
+                owner = renamed,
+            )
+        end
+        @test !any(r -> occursin("A settlement", string(r.message)), logs.logs)
+        @test read(joinpath(run_dir, "RUN_ACTIVE"), String) == renamed
+        @test read(joinpath(run_dir, "RUN_POSTPROCESSING"), String) == renamed
+        @test !isfile(joinpath(run_dir, "RUN_ABORTED"))
+    end
+end
+
 @testset "Terminal sentinels of a run directory" begin
     state(dir) = sort(readdir(dir))
     # The supervisor's verdict stands alone, whatever else the directory held.
@@ -1692,6 +1754,33 @@ end
         end
         @test left === :left
         @test state(dir) == ["RUN_ACTIVE"]
+    end
+    # A text that names no owner is refused before anything is written: no
+    # marker, no sentinel, and RUN_ACTIVE as it stood. So whether or not the
+    # directory holds a RUN_ACTIVE.
+    for text in (
+        "x = ",
+        "host = \"a\"\n",
+        "host = \"a\"\npid = true\n",
+        "host = \"a\"\npid = 0\n",
+        "",
+    )
+        mktempdir() do dir
+            write(joinpath(dir, "RUN_ACTIVE"), foreign)
+            @test_throws "[RUN] Not an owner record" Supervisor.reclaim_run!(dir, text)
+            @test_throws "[RUN] Not an owner record" Supervisor.finish_settlement!(
+                dir,
+                false,
+                text,
+            )
+            @test state(dir) == ["RUN_ACTIVE"]
+            @test read(joinpath(dir, "RUN_ACTIVE"), String) == foreign
+        end
+        mktempdir() do dir
+            @test_throws "[RUN] Not an owner record" Supervisor.reclaim_run!(dir, text)
+            @test_throws "[RUN] Not an owner record" Supervisor.held_by_another(dir, text)
+            @test isempty(readdir(dir))
+        end
     end
 
     if removal_blocked()
