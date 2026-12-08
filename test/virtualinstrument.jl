@@ -249,18 +249,15 @@ end
         @test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
             utf16,
         )
-        # A header that names a column more than once, padding and quotes
-        # apart, is refused by the validation and by the reader, with the
-        # default list and with the column named: which of the two columns
-        # is meant is not for the reader to choose. The last header repeats
-        # `N`, and the parser numbers the second one `N_1`, the name of the
-        # third.
+        # A header that names a column to be read more than once, padding and
+        # quotes apart, is refused by the validation and by the reader:
+        # `Amplitude` under the default list and when it is listed. Which of
+        # the two columns is meant is not for the reader to choose.
         triples = join(("$(k),$(k + 5),$(k + 9)" for k in 0:7), "\n") * "\n"
         for (i, (header, repeated)) in enumerate((
             ("Amplitude ,Amplitude,Other", "Amplitude"),
             ("\"\"\"Amplitude\"\"\",Amplitude,Other", "Amplitude"),
             ("Amplitude,Amplitude,Other", "Amplitude"),
-            ("N,N,\"\"\"N_1\"\"\"", "N"),
         ))
             path = joinpath(tmp, "twin_$i.csv")
             write(path, header * "\n" * triples)
@@ -348,27 +345,59 @@ end
         )
         @test names == ["Amplitude, raw"]
         @test vec(samples) == Float32.(0:7)
-        # A name in quotes of its own that equals, the quotes dropped, the
-        # name the parser gives the unnamed column beside it: the header
-        # names no column twice and passes the validation, and the reader
-        # refuses the table.
-        numbered = joinpath(tmp, "numbered.csv")
-        write(numbered, "\"\"\"Column2\"\"\",,Other\n" * triples)
-        @test TelemetryCore.csv_header(numbered) == ["Column2", "", "Other"]
-        for columns in (String[], ["Column2"])
-            @test_throws "names a column more than once, padding and quotes apart: Column2" VirtualInstrument.read_external_series(
-                numbered,
-                columns,
-            )
+        # A column is taken at the place of its name in the header row. The
+        # parser names a column without a name by its place (`Column2` for
+        # the second) and numbers a name it then finds repeated, so the names
+        # of its table are not those of the header. A name is refused only
+        # where it is to be read and the header holds it more than once: a
+        # repeated name among the other columns leaves the series readable.
+        # Each case is a list of columns and the first column it reads, as
+        # the range of its eight values (rows k, k + 5, k + 9), or `nothing`
+        # for a refusal.
+        for (i, (header, cases)) in enumerate((
+            ("Time,,Column2", ((["Column2"], 9:16), (String[], 0:7), (["Time"], 0:7))),
+            (",Column1,Other", ((["Column1"], 5:12), (String[], 0:7), (["Other"], 9:16))),
+            (
+                "\"\"\"Column2\"\"\",,Other",
+                ((["Column2"], 0:7), (String[], 0:7), (["Other"], 9:16)),
+            ),
+            (
+                "Time,Time,Amplitude",
+                ((String[], 9:16), (["Amplitude"], 9:16), (["Time"], nothing)),
+            ),
+            (
+                "Flag,Amplitude,Flag",
+                ((String[], 5:12), (["Amplitude"], 5:12), (["Flag"], nothing)),
+            ),
+            ("N,N,\"\"\"N_1\"\"\"", ((String[], 0:7), (["N_1"], 9:16), (["N"], nothing))),
+            ("Amplitude,Amplitude,Other", ((["Other"], 9:16),)),
+        ))
+            path = joinpath(tmp, "place_$i.csv")
+            write(path, header * "\n" * triples)
+            for (columns, expected) in cases
+                cfg = valid_test_cfg()
+                cfg["physics"]["data_source"] = "external"
+                cfg["physics"]["external_data_path"] = path
+                isempty(columns) || (cfg["physics"]["external_data_columns"] = columns)
+                cfg["physics"]["sample_rate"] = 1.0
+                cfg["physics"]["segment_duration_sec"] = 2.0
+                validated() =
+                    with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger())
+                if expected === nothing
+                    message = "names a column more than once, padding and quotes apart: $(only(columns))"
+                    @test_throws message VirtualInstrument.read_external_series(
+                        path,
+                        columns,
+                    )
+                    @test_throws message validated()
+                else
+                    samples, names = VirtualInstrument.read_external_series(path, columns)
+                    @test vec(samples) == Float32.(expected)
+                    @test names == (isempty(columns) ? ["Amplitude"] : columns)
+                    @test validated() isa AbstractDict
+                end
+            end
         end
-        cfg = valid_test_cfg()
-        cfg["physics"]["data_source"] = "external"
-        cfg["physics"]["external_data_path"] = numbered
-        cfg["physics"]["external_data_columns"] = ["Column2"]
-        cfg["physics"]["sample_rate"] = 1.0
-        cfg["physics"]["segment_duration_sec"] = 2.0
-        @test with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger()) isa
-              AbstractDict
         # Malformed quoting in the header row (a quote left open, text after
         # a closing quote) is a fault of the file for the validation and for
         # the reader.

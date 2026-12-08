@@ -47,6 +47,18 @@ repeated_names(names) =
     unique!(String[name for name in names if !isempty(name) && count(==(name), names) > 1])
 
 """
+    ambiguous_names(header, columns) -> Vector{String}
+
+The names an external series is read by that `header` holds more than once:
+those of `columns`, or [`PAYLOAD_COLUMN_DEFAULT`](@ref) under an empty list,
+each once, in that order. A column is taken at the place of its name in the
+header, so a name the header repeats does not say which column is meant. A
+repeated name among the columns that are not read is none of these.
+"""
+ambiguous_names(header, columns) =
+    intersect(isempty(columns) ? [PAYLOAD_COLUMN_DEFAULT] : columns, repeated_names(header))
+
+"""
     file_fault(e) -> Bool
 
 Whether an exception raised while a configured CSV file is read is a fault
@@ -62,15 +74,20 @@ file_fault(e) = e isa Union{CSV.ParseError,ArgumentError,SystemError}
 
 The `DurationHours` cell of a contact-schedule CSV as hours. A column that
 holds a cell the parser cannot read as a number arrives as text, and each
-cell is then judged by itself: a decimal literal (digits with an optional
-sign, decimal point and exponent) gives its `Float64`, and any other text is
-returned as it stands, for the caller to refuse with its row. Hexadecimal
-floats, `Inf` and `NaN`, which `tryparse(Float64, cell)` would read, are no
-decimal literals. A cell that is no text is returned unchanged.
+cell is then judged by itself: a decimal literal (ASCII digits with an
+optional sign, decimal point and exponent) that `Float64` holds gives its
+`Float64`, and any other text is returned as it stands, for the caller to
+refuse with its row. Hexadecimal floats, `Inf` and `NaN`, which
+`tryparse(Float64, cell)` would read, are no decimal literals; nor are
+digits outside ASCII, which the parser of `Float64` does not read; and a
+literal beyond the range of `Float64` (`1e400`) has no value. A cell that is
+no text is returned unchanged.
 """
-schedule_duration(cell::AbstractString) =
-    occursin(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$", cell) ? parse(Float64, cell) :
-    String(cell)
+function schedule_duration(cell::AbstractString)
+    occursin(r"^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?\z", cell) ||
+        return String(cell)
+    return something(tryparse(Float64, cell), String(cell))
+end
 schedule_duration(cell) = cell
 
 """
@@ -102,6 +119,18 @@ function csv_header(path::AbstractString)
     isempty(row) && return String[]
     return String[csv_column_name(coalesce(cell, "")) for cell in row[1, :]]
 end
+
+"""
+    csv_row_count(path::AbstractString) -> Int
+
+The number of rows under the header of a CSV file, as the parser counts
+them: an empty line is no row, and a line ends at a line feed, at a carriage
+return or at both. No column is read; the parser indexes the rows of the
+whole file, as for [`csv_header`](@ref). A row with more or fewer fields
+than the header, or malformed quoting, is a `CSV.ParseError`.
+"""
+csv_row_count(path::AbstractString) =
+    length(CSV.File(path; select = Int[], stripwhitespace = true, on_error = :error))
 
 """
     read_schedule_csv(path::AbstractString) -> DataFrame

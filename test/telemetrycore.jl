@@ -226,6 +226,30 @@ end
         open_quote = joinpath(tmp, "open_quote.csv")
         write(open_quote, "\"Time,Amplitude\n1,2\n")
         @test_throws CSV.ParseError TelemetryCore.csv_header(open_quote)
+        # The rows under the header as the parser counts them: an empty line
+        # is no row, wherever it stands, and a line ends at a line feed, at a
+        # carriage return or at both.
+        eight = join(("$(k),$(k + 5)" for k in 0:7), "\n") * "\n"
+        for (i, (text, rows)) in enumerate((
+            ("Time,Amplitude\n" * eight, 8),
+            (chomp("Time,Amplitude\n" * eight), 8),
+            ("\nTime,Amplitude\n" * eight, 8),
+            ("Time,Amplitude\n" * eight * "\n\n", 8),
+            ("Time,Amplitude\n0,5\n1,6\n\n2,7\n3,8\n4,9\n5,10\n6,11\n7,12\n", 8),
+            (replace("Time,Amplitude\n" * eight, "\n" => "\r\n"), 8),
+            (replace("Time,Amplitude\n" * eight, "\n" => "\r"), 8),
+            (replace("Time,Amplitude\n" * eight, "," => ";"), 8),
+            ("\"Time\n[s]\",Amplitude\n" * eight, 8),
+            ("Time,Amplitude\n", 0),
+            ("", 0),
+        ))
+            counted = joinpath(tmp, "rows_$i.csv")
+            write(counted, text)
+            @test TelemetryCore.csv_row_count(counted) == rows
+        end
+        short_row = joinpath(tmp, "short_row.csv")
+        write(short_row, "Time,Amplitude\n1\n2,3\n")
+        @test_throws CSV.ParseError TelemetryCore.csv_row_count(short_row)
     end
 end
 
@@ -1221,6 +1245,14 @@ end
                 "contacts.schedule_csv row 2 DurationHours must be a number",
             ),
             (
+                "Start,DurationHours\n2035-01-01T08:00:00,1e400\n2035-01-02T08:00:00,six\n",
+                "contacts.schedule_csv row 1 DurationHours must be a number",
+            ),
+            (
+                "Start,DurationHours\n2035-01-01T08:00:00,\u0666\n2035-01-02T08:00:00,six\n",
+                "contacts.schedule_csv row 1 DurationHours must be a number",
+            ),
+            (
                 "Start,DurationHours\n2035-01-01T08:00:00,6.0\n2035-01-02T08:00:00,4.5\n2035-01-03T08:00:00,6,5\n",
                 "contacts.schedule_csv cannot be read as a comma-separated table",
             ),
@@ -1251,7 +1283,9 @@ end
         # The cells of a duration column the parser left as text: a decimal
         # literal is a number, and what only `tryparse(Float64, cell)` reads
         # (hexadecimal floats, Inf, NaN) or what is no number stays text, for
-        # the caller to refuse. A cell that is no text is returned as it is.
+        # the caller to refuse; so do digits outside ASCII, a cell that ends
+        # in a line feed and a literal beyond the range of Float64. A cell
+        # that is no text is returned as it is.
         for (cell, hours) in (
             ("6", 6.0),
             ("6.", 6.0),
@@ -1276,6 +1310,12 @@ end
             ".",
             "e3",
             "1e",
+            "\u0666",
+            "\uff16",
+            "6\n",
+            "1e400",
+            "-1e400",
+            "1e-400",
         )
             @test TelemetryCore.schedule_duration(cell) == cell
             @test TelemetryCore.schedule_duration(cell) isa String
@@ -1289,6 +1329,26 @@ end
               ["a", "b"]
         @test isempty(TelemetryCore.repeated_names(["a", "b", "", ""]))
         @test isempty(TelemetryCore.repeated_names(String[]))
+        # The names looked up that a header holds more than once: those of
+        # the list, or `Amplitude` under an empty list, each once and in the
+        # order of the list. A repeated name among the other columns is none
+        # of them.
+        for (header, columns, expected) in (
+            (["Time", "Time", "Amplitude"], String[], String[]),
+            (["Time", "Time", "Amplitude"], ["Time"], ["Time"]),
+            (["Amplitude", "Amplitude", "N", "N"], String[], ["Amplitude"]),
+            (
+                ["Amplitude", "Amplitude", "N", "N"],
+                ["N", "Amplitude", "N"],
+                ["N", "Amplitude"],
+            ),
+            (["Amplitude", "Amplitude", "N", "N"], ["Other"], String[]),
+            (["A", "B"], ["A"], String[]),
+            (["", "", "A"], [""], String[]),
+            (String[], String[], String[]),
+        )
+            @test TelemetryCore.ambiguous_names(header, columns) == expected
+        end
         # A row cut by a decimal comma is refused, not read as its integer
         # part under a warning of the parser.
         path = joinpath(dir, "comma.csv")

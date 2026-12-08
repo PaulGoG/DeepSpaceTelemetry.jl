@@ -165,15 +165,17 @@ against the project root as in `validate_config`, as a samples × columns
 matrix and the names of its columns. An empty `columns` takes the column
 `Amplitude` when present and the first column otherwise, named
 [`TelemetryCore.PAYLOAD_COLUMN_DEFAULT`](@ref); otherwise the listed columns
-are taken in that order under their own names. The column names are compared
-as the validation of the header compares them
+are taken in that order under their own names. A column is taken at the
+place of its name in the header as the parser reads it
+([`TelemetryCore.csv_header`](@ref)), whatever the delimiter and wherever the
+header row stands, and names are compared as the validation compares them
 ([`TelemetryCore.csv_column_name`](@ref)): padding and surrounding quotes do
-not count. The header is judged as the parser reads it
-([`TelemetryCore.csv_header`](@ref)), whatever the delimiter and wherever its
-row stands. Every failure — an absent file, an unparsable or empty table, a row
-with more or fewer fields than the header, a column named more than once, an
-absent column, a column that is not numeric or holds missing values — is a
-`[CONFIG]` error naming the file.
+not count. The names the parser gives the columns of its table, which
+numbers a name it finds repeated and names a column that has none, play no
+part. Every failure — an absent file, an unparsable or empty table, a row
+with more or fewer fields than the header, a column to be read that the
+header names more than once, an absent column, a column that is not numeric
+or holds missing values — is a `[CONFIG]` error naming the file.
 """
 function read_external_series(ext_path::String, columns::Vector{String} = String[])
     resolved =
@@ -196,30 +198,26 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
             "[CONFIG] Failed to parse external data CSV at $resolved: $(first(split(sprint(showerror, e), '\n')))",
         )
     end
-    # A header that names a column more than once, padding and quotes apart,
-    # is refused, as the validation refuses it: which of the two is meant is
-    # not for the reader to choose. The names of the parsed table are judged
-    # as well: a name in quotes of its own can equal, the quotes dropped, the
-    # name the parser gives a column that has none.
-    normalised = [TelemetryCore.csv_column_name(name) for name in names(df)]
-    repeated = unique!(
-        [
-            TelemetryCore.repeated_names(header)
-            TelemetryCore.repeated_names(normalised)
-        ],
+    # A column is taken at the place of its name in the header row, never by
+    # the names of the parsed table: the parser numbers a name it finds
+    # repeated and gives a column without a name one of its own (`Column2`
+    # for the second), which a header may hold as well.
+    length(header) == DataFrames.ncol(df) || TelemetryCore.config_error(
+        "[CONFIG] Failed to parse external data CSV at $resolved: the header row holds $(length(header)) names and the table $(DataFrames.ncol(df)) columns.",
     )
+    # A name to be read that the header holds more than once, padding and
+    # quotes apart, is refused, as the validation refuses it: which of the
+    # columns is meant is not for the reader to choose.
+    repeated = TelemetryCore.ambiguous_names(header, columns)
     isempty(repeated) || TelemetryCore.config_error(
         "[CONFIG] External data CSV at $resolved names a column more than once, padding and quotes apart: $(join(repeated, ", ")).",
     )
     isempty(df) && TelemetryCore.config_error(
         "[CONFIG] External data CSV at $resolved contains no rows.",
     )
-    # A column is taken by its place among the normalised names. The table
-    # keeps the names the parser gave it: names of padding or quotes alone
-    # all normalise to the empty name, and a table renamed by them would
-    # hold it more than once.
     if isempty(columns)
-        column = df[!, something(findfirst(==("Amplitude"), normalised), 1)]
+        place = something(findfirst(==(TelemetryCore.PAYLOAD_COLUMN_DEFAULT), header), 1)
+        column = df[!, place]
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
@@ -230,7 +228,7 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     end
     samples = Matrix{Float32}(undef, DataFrames.nrow(df), length(columns))
     for (j, name) in enumerate(columns)
-        place = findfirst(==(name), normalised)
+        place = findfirst(==(name), header)
         place === nothing && TelemetryCore.config_error(
             "[CONFIG] External data CSV at $resolved lacks the column $name.",
         )

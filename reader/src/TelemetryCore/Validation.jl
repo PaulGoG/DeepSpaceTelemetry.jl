@@ -222,7 +222,7 @@ function validate_config(cfg::AbstractDict)
                 "[CONFIG] physics.external_data_path cannot be read ($ext_path): $(first(split(sprint(showerror, e), '\n')))",
             )
         end
-        repeated = repeated_names(header)
+        repeated = ambiguous_names(header, physics.external_data_columns)
         isempty(repeated) || config_error(
             "[CONFIG] The header of physics.external_data_path names a column more than once, padding and quotes apart: $(join(repeated, ", ")) ($ext_path).",
         )
