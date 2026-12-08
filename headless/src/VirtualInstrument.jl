@@ -168,7 +168,9 @@ matrix and the names of its columns. An empty `columns` takes the column
 are taken in that order under their own names. The column names are compared
 as the validation of the header compares them
 ([`TelemetryCore.csv_column_name`](@ref)): padding and surrounding quotes do
-not count. Every failure — an absent file, an unparsable or empty table, a row
+not count. The header is judged as the parser reads it
+([`TelemetryCore.csv_header`](@ref)), whatever the delimiter and wherever its
+row stands. Every failure — an absent file, an unparsable or empty table, a row
 with more or fewer fields than the header, a column named more than once, an
 absent column, a column that is not numeric or holds missing values — is a
 `[CONFIG]` error naming the file.
@@ -181,8 +183,13 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     )
     # A row with more or fewer fields than the header is an error, not a
     # warning: a decimal comma would enter the payload as its integer part.
-    df = try
-        CSV.read(resolved, DataFrame; stripwhitespace = true, on_error = :error)
+    # The header is read first, as the parser reads it and before it numbers
+    # the names it finds repeated.
+    header, df = try
+        (
+            TelemetryCore.csv_header(resolved),
+            CSV.read(resolved, DataFrame; stripwhitespace = true, on_error = :error),
+        )
     catch e
         TelemetryCore.file_fault(e) || rethrow()
         TelemetryCore.config_error(
@@ -191,13 +198,13 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     end
     # A header that names a column more than once, padding and quotes apart,
     # is refused, as the validation refuses it: which of the two is meant is
-    # not for the reader to choose. The names are judged as the validation
-    # reads them from the first line, and as the parser returns them, which
-    # numbers the columns it finds repeated.
+    # not for the reader to choose. The names of the parsed table are judged
+    # as well: a name in quotes of its own can equal, the quotes dropped, the
+    # name the parser gives a column that has none.
     normalised = [TelemetryCore.csv_column_name(name) for name in names(df)]
     repeated = unique!(
         [
-            TelemetryCore.repeated_names(TelemetryCore.csv_header(resolved))
+            TelemetryCore.repeated_names(header)
             TelemetryCore.repeated_names(normalised)
         ],
     )

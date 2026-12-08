@@ -76,14 +76,31 @@ schedule_duration(cell) = cell
 """
     csv_header(path::AbstractString) -> Vector{String}
 
-The column names of a CSV file from its first line: a byte-order mark
-dropped, split on commas, surrounding whitespace and double quotes removed.
-Empty when the first line is empty.
+The column names of a CSV file as the parser reads its header: the first row
+of the file read as text, before the parser numbers the names it finds
+repeated and names the columns that have none, each cell as
+[`csv_column_name`](@ref) compares it. A column without a name gives an empty
+string, a file without rows an empty vector. The delimiter is detected, empty
+lines before the header are passed over, and quoted names, line ends and a
+byte-order mark are read as in the table itself: the header judged is the
+header the table is read by. Malformed quoting in that row is a
+`CSV.ParseError`, and the callers report it with the other faults of the file
+([`file_fault`](@ref)). The parser indexes the rows of the whole file for
+this read, about 17 bytes a row.
 """
 function csv_header(path::AbstractString)
-    line = lstrip(readline(path), '\ufeff')
-    isempty(line) && return String[]
-    return [csv_column_name(field) for field in split(line, ',')]
+    row = CSV.read(
+        path,
+        DataFrame;
+        header = false,
+        limit = 1,
+        types = String,
+        stringtype = String,
+        stripwhitespace = true,
+        on_error = :error,
+    )
+    isempty(row) && return String[]
+    return String[csv_column_name(coalesce(cell, "")) for cell in row[1, :]]
 end
 
 """

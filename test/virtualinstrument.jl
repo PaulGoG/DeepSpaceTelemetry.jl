@@ -286,6 +286,108 @@ end
         samples, names = VirtualInstrument.read_external_series(unnamed)
         @test names == [TelemetryCore.PAYLOAD_COLUMN_DEFAULT]
         @test vec(samples) == Float32.(0:7)
+        # The header is the one the parser reads: empty lines before it are
+        # passed over, the delimiter is detected, a line may end in a
+        # carriage return alone, and a quoted name may hold a line break. A
+        # repeated name is refused in each of these forms, by the validation
+        # and by the reader.
+        for (i, text) in enumerate((
+            "\nAmplitude,Amplitude,Other\n" * triples,
+            "\r\n\r\nAmplitude,Amplitude,Other\r\n" * replace(triples, "\n" => "\r\n"),
+            replace("Amplitude,Amplitude,Other\n" * triples, "," => ";"),
+            replace("Amplitude,Amplitude,Other\n" * triples, "," => "\t"),
+            replace("Amplitude,Amplitude,Other\n" * triples, "\n" => "\r"),
+            "\"Amplitude\n\",Amplitude,Other\n" * triples,
+        ))
+            path = joinpath(tmp, "form_$i.csv")
+            write(path, text)
+            message = "names a column more than once, padding and quotes apart: Amplitude"
+            for columns in (String[], ["Amplitude"])
+                @test_throws message VirtualInstrument.read_external_series(path, columns)
+                cfg = valid_test_cfg()
+                cfg["physics"]["data_source"] = "external"
+                cfg["physics"]["external_data_path"] = path
+                isempty(columns) || (cfg["physics"]["external_data_columns"] = columns)
+                cfg["physics"]["sample_rate"] = 1.0
+                cfg["physics"]["segment_duration_sec"] = 2.0
+                @test_throws message with_logger(
+                    () -> TelemetryCore.validate_config(cfg),
+                    NullLogger(),
+                )
+            end
+        end
+        # The same forms without a repeated name are read, and the validation
+        # finds the column named in the list. The last header holds a comma
+        # inside a quoted name: two columns, not three.
+        for (i, text) in enumerate((
+            "\nTime,Amplitude\n" * rows,
+            replace("Time,Amplitude\n" * rows, "," => ";"),
+            replace("Time,Amplitude\n" * rows, "," => "\t"),
+            replace("Time,Amplitude\n" * rows, "\n" => "\r"),
+            "\"Amplitude, raw\",Amplitude\n" * rows,
+        ))
+            path = joinpath(tmp, "read_$i.csv")
+            write(path, text)
+            for columns in (String[], ["Amplitude"])
+                samples, names = VirtualInstrument.read_external_series(path, columns)
+                @test names == ["Amplitude"]
+                @test vec(samples) == Float32.(5:12)
+            end
+            cfg = valid_test_cfg()
+            cfg["physics"]["data_source"] = "external"
+            cfg["physics"]["external_data_path"] = path
+            cfg["physics"]["external_data_columns"] = ["Amplitude"]
+            cfg["physics"]["sample_rate"] = 1.0
+            cfg["physics"]["segment_duration_sec"] = 2.0
+            @test with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger()) isa
+                  AbstractDict
+        end
+        samples, names = VirtualInstrument.read_external_series(
+            joinpath(tmp, "read_5.csv"),
+            ["Amplitude, raw"],
+        )
+        @test names == ["Amplitude, raw"]
+        @test vec(samples) == Float32.(0:7)
+        # A name in quotes of its own that equals, the quotes dropped, the
+        # name the parser gives the unnamed column beside it: the header
+        # names no column twice and passes the validation, and the reader
+        # refuses the table.
+        numbered = joinpath(tmp, "numbered.csv")
+        write(numbered, "\"\"\"Column2\"\"\",,Other\n" * triples)
+        @test TelemetryCore.csv_header(numbered) == ["Column2", "", "Other"]
+        for columns in (String[], ["Column2"])
+            @test_throws "names a column more than once, padding and quotes apart: Column2" VirtualInstrument.read_external_series(
+                numbered,
+                columns,
+            )
+        end
+        cfg = valid_test_cfg()
+        cfg["physics"]["data_source"] = "external"
+        cfg["physics"]["external_data_path"] = numbered
+        cfg["physics"]["external_data_columns"] = ["Column2"]
+        cfg["physics"]["sample_rate"] = 1.0
+        cfg["physics"]["segment_duration_sec"] = 2.0
+        @test with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger()) isa
+              AbstractDict
+        # Malformed quoting in the header row (a quote left open, text after
+        # a closing quote) is a fault of the file for the validation and for
+        # the reader.
+        for (i, header) in enumerate(("\"Time,Amplitude", "Time,\"Ampli\"tude"))
+            path = joinpath(tmp, "quoting_$i.csv")
+            write(path, header * "\n" * rows)
+            @test_throws "[CONFIG] Failed to parse external data CSV" VirtualInstrument.read_external_series(
+                path,
+            )
+            cfg = valid_test_cfg()
+            cfg["physics"]["data_source"] = "external"
+            cfg["physics"]["external_data_path"] = path
+            cfg["physics"]["sample_rate"] = 1.0
+            cfg["physics"]["segment_duration_sec"] = 2.0
+            @test_throws "[CONFIG] physics.external_data_path cannot be read" with_logger(
+                () -> TelemetryCore.validate_config(cfg),
+                NullLogger(),
+            )
+        end
     end
 end
 

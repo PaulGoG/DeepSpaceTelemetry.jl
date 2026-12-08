@@ -201,6 +201,31 @@ end
         @test (TelemetryCore.validate_config(cfg); true)
         @test TelemetryCore.physics_settings(cfg).external_data_columns == ["E", "A"]
         @test TelemetryCore.csv_header(path) == ["A", "E"]
+        # The header is the first row as the parser reads it: a byte-order
+        # mark, padding and quotes dropped, a column without a name empty,
+        # the delimiter detected, empty lines before the row passed over, a
+        # line ended by a carriage return alone. Repeated names are returned
+        # as they stand, and a file without rows has no header.
+        for (i, (text, expected)) in enumerate((
+            ("\U0000feff\"Time\", Amplitude ,\n1,2,3\n", ["Time", "Amplitude", ""]),
+            ("\n\nTime;Amplitude\n1;2\n", ["Time", "Amplitude"]),
+            ("Time\tAmplitude\r1\t2\r", ["Time", "Amplitude"]),
+            ("\"Amplitude, raw\",Amplitude\n1,2\n", ["Amplitude, raw", "Amplitude"]),
+            ("A,A,\"\"\"A\"\"\"\n1,2,3\n", ["A", "A", "A"]),
+            ("Time,Amplitude" * Char(0xa0) * "\n1,2\n", ["Time", "Amplitude"]),
+            ("Amplitude\n", ["Amplitude"]),
+            ("", String[]),
+            ("\n\n", String[]),
+        ))
+            form = joinpath(tmp, "form_$i.csv")
+            write(form, text)
+            @test TelemetryCore.csv_header(form) == expected
+        end
+        # Malformed quoting in the header row is an error of the parser, for
+        # the callers to report.
+        open_quote = joinpath(tmp, "open_quote.csv")
+        write(open_quote, "\"Time,Amplitude\n1,2\n")
+        @test_throws CSV.ParseError TelemetryCore.csv_header(open_quote)
     end
 end
 

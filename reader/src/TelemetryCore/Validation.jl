@@ -217,7 +217,7 @@ function validate_config(cfg::AbstractDict)
         header = try
             csv_header(ext_path)
         catch e
-            e isa SystemError || rethrow()
+            file_fault(e) || rethrow()
             config_error(
                 "[CONFIG] physics.external_data_path cannot be read ($ext_path): $(first(split(sprint(showerror, e), '\n')))",
             )
