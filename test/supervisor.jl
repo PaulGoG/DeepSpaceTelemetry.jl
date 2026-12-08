@@ -17,6 +17,16 @@ end
 Base.unsafe_write(io::TakingStream, ::Ptr{UInt8}, n::UInt) = (seize!(io); n)
 Base.write(io::TakingStream, ::UInt8) = (seize!(io); 1)
 
+# An idle time whose comparison with the measured one acts first and then
+# lets the settlement go on. `complete_run` asks `idle < idle_sec` after the
+# stranded test, the first reading of the marker, the owner test and the walk
+# of the tree, so that `action` falls inside its judgment.
+struct Interleaving <: Real
+    action::Function
+end
+Base.:<(::Float64, d::Interleaving) = (d.action(); false)
+Base.:<=(::Int, ::Interleaving) = true
+
 @testset "CleanFileLogger" begin
     mktempdir() do tmp
         path = joinpath(tmp, "component.log")
@@ -1150,6 +1160,49 @@ end
             @test occursin("the settlement has withdrawn its own", added)
             @test !occursin("ettled as", added)
         end
+        # Events inside the judgment of a settlement, placed by an idle time
+        # whose comparison acts first. The record of a supervisor appears in
+        # the marker after the directory was found stranded: the settlement
+        # refuses and writes nothing.
+        elsewhere = sprint(
+            io -> TOML.print(
+                io,
+                Dict{String,Any}("host" => gethostname() * "-elsewhere", "pid" => getpid()),
+            ),
+        )
+        marker = joinpath(run_dir, "RUN_POSTPROCESSING")
+        strand!(heartbeats = true)
+        before = filesize(log_path)
+        @test_throws "ended its mission phase while the directory was judged" Supervisor.complete_run(
+            run_id;
+            idle_sec = Interleaving(() -> write(marker, elsewhere)),
+            orig_stdout = devnull,
+            data_root = root,
+        )
+        @test state() ==
+              ["RUN_ACTIVE", "RUN_POSTPROCESSING", "emitter_alive", "receiver_alive"]
+        @test read(joinpath(run_dir, "RUN_ACTIVE"), String) == ""
+        @test read(marker, String) == elsewhere
+        @test filesize(log_path) == before
+        # The supervisor ends its post-processing inside the judgment: the
+        # directory is no longer stranded, and the settlement refuses it. The
+        # record of the supervisor stood in the marker when the directory was
+        # found stranded, and the profile, cut 20 min before the horizon,
+        # would have had the settlement write the tables of an interrupted
+        # run under the RUN_COMPLETE of the supervisor.
+        strand!(heartbeats = false)
+        cut_profile!()
+        write(marker, elsewhere)
+        before = filesize(log_path)
+        @test_throws "is no longer stranded" Supervisor.complete_run(
+            run_id;
+            idle_sec = Interleaving(() -> Supervisor.finish_supervised!(run_dir, true)),
+            orig_stdout = devnull,
+            data_root = root,
+        )
+        @test state() == ["RUN_COMPLETE"]
+        @test !isfile(joinpath(run_dir, "delivery_delay.csv"))
+        @test filesize(log_path) == before
     end
 end
 
@@ -1175,10 +1228,33 @@ end
             ("host = \"alpha\"\npid = true\n", nothing),
             ("host = \"alpha\"\n", nothing),
             ("][", nothing),
+            (
+                "host = \"alpha\"\npid = 9223372036854775807\n",
+                (; host = "alpha", pid = typemax(Int)),
+            ),
+            ("host = \"alpha\"\npid = 9223372036854775808\n", nothing),
+            ("host = \"alpha\"\npid = 0xffffffffffffffff\n", nothing),
+            ("host = \"alpha\"\npid = 1180591620717411303424\n", nothing),
         )
             write(sentinel, text)
             @test Supervisor.run_owner(dir) == expected
         end
+        # A sentinel this process may not read names no owner. (Skipped
+        # where the system does not deny the read: on Windows, and for the
+        # superuser.)
+        write(sentinel, Supervisor.owner_record())
+        chmod(sentinel, 0o000)
+        denied = try
+            read(sentinel)
+            false
+        catch e
+            e isa SystemError
+        end
+        if denied
+            @test Supervisor.run_owner(dir) === nothing
+            @test !Supervisor.held_by_another(dir)
+        end
+        chmod(sentinel, 0o600)
     end
 
     # The newest write anywhere under the directory, subdirectories included.
@@ -1763,6 +1839,7 @@ end
         "host = \"a\"\n",
         "host = \"a\"\npid = true\n",
         "host = \"a\"\npid = 0\n",
+        "host = \"a\"\npid = 9223372036854775808\n",
         "",
     )
         mktempdir() do dir
@@ -1819,5 +1896,48 @@ end
         end
     else
         @info "Removal under a read-only directory: skipped, the permission bits do not forbid a removal here."
+    end
+end
+
+@testset "Rows of an external series in the provenance" begin
+    # The provenance records the rows the reader ingests, as the parser
+    # counts them: an empty line is no row, wherever it stands, and a line
+    # may end in a carriage return alone.
+    mktempdir() do tmp
+        eight = join(("$(k),$(k + 5)" for k in 0:7), "\n") * "\n"
+        for (i, text) in enumerate((
+            "Time,Amplitude\n" * eight,
+            "\nTime,Amplitude\n" * eight,
+            "Time,Amplitude\n" * eight * "\n\n",
+            "Time,Amplitude\n0,5\n1,6\n\n2,7\n3,8\n4,9\n5,10\n6,11\n7,12\n",
+            replace("Time,Amplitude\n" * eight, "\n" => "\r"),
+            replace("Time,Amplitude\n" * eight, "," => ";"),
+        ))
+            path = joinpath(tmp, "series_$i.csv")
+            write(path, text)
+            physics = (;
+                external_data_path = path,
+                sample_rate = 1.0,
+                external_data_columns = String[],
+            )
+            cfg = with_logger(NullLogger()) do
+                Supervisor.stamp_external_provenance!(Dict{String,Any}(), physics, 0.0)
+            end
+            @test cfg["provenance"]["external_data_rows"] == 8
+            @test size(first(VirtualInstrument.read_external_series(path)), 1) == 8
+        end
+        # A file the parser cannot count is a fault of the file.
+        short = joinpath(tmp, "short.csv")
+        write(short, "Time,Amplitude\n1\n2,3\n")
+        physics = (;
+            external_data_path = short,
+            sample_rate = 1.0,
+            external_data_columns = String[],
+        )
+        @test_throws "[CONFIG] Failed to parse external data CSV" Supervisor.stamp_external_provenance!(
+            Dict{String,Any}(),
+            physics,
+            0.0,
+        )
     end
 end

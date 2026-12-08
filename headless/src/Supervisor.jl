@@ -216,9 +216,12 @@ Adds `external_data_path`, `external_data_rows`, `external_data_sha256`,
 `declared_sample_rate`, and `external_data_columns` (the names of the
 payload columns, `["Amplitude"]` when `physics.external_data_columns` is
 empty) to `cfg["provenance"]`, and logs whether the input covers
-`needed_days`. Row count and SHA-256 are computed before any directory
-exists: exhaustion is reported at startup, and the snapshot pins the input
-by its bytes alone.
+`needed_days`. The rows are those under the header as the parser counts
+them ([`TelemetryCore.csv_row_count`](@ref)), the rows the reader ingests:
+an empty line is none, and a line may end in a carriage return alone. Row
+count and SHA-256 are computed before any directory exists: exhaustion is
+reported at startup, and the snapshot pins the input by its bytes alone. A
+file the parser cannot count is a `[CONFIG]` error.
 """
 function stamp_external_provenance!(
     cfg::AbstractDict,
@@ -227,7 +230,14 @@ function stamp_external_provenance!(
 )
     path = physics.external_data_path::String
     resolved = isabspath(path) ? path : joinpath(TelemetryCore.PROJECT_ROOT[], path)
-    rows = max(countlines(resolved) - 1, 0) # header-inclusive count; ≈ for headerless files
+    rows = try
+        TelemetryCore.csv_row_count(resolved)
+    catch e
+        TelemetryCore.file_fault(e) || rethrow()
+        TelemetryCore.config_error(
+            "[CONFIG] Failed to parse external data CSV at $resolved: $(first(split(sprint(showerror, e), '\n')))",
+        )
+    end
     digest = open(io -> bytes2hex(sha256(io)), resolved)
     covered_days = rows / physics.sample_rate / 86_400.0
     if covered_days + 1e-9 < needed_days
@@ -955,14 +965,20 @@ owner_record() = sprint(
 
 # The owner a record text names, as (; host, pid), or `nothing` for a text
 # that is not of the form owner_record writes: `host` a string, `pid` a
-# positive integer, a Boolean not being one.
+# positive integer that an `Int` holds, a Boolean not being one. The TOML
+# parser returns a longer integer as an Int128 or a BigInt, and a
+# hexadecimal one as a UInt64.
 function parsed_owner(text::AbstractString)
     record = TOML.tryparse(text)
     record isa AbstractDict || return nothing
     host = get(record, "host", nothing)
     pid = get(record, "pid", nothing)
-    (host isa AbstractString && pid isa Integer && !(pid isa Bool) && pid > 0) ||
-        return nothing
+    (
+        host isa AbstractString &&
+        pid isa Integer &&
+        !(pid isa Bool) &&
+        0 < pid <= typemax(Int)
+    ) || return nothing
     return (; host = String(host), pid = Int(pid))
 end
 
@@ -982,14 +998,23 @@ end
     run_owner(run_dir::String) -> Union{Nothing,NamedTuple}
 
 The owner recorded in `<run_dir>/RUN_ACTIVE` as `(; host, pid)`
-([`owner_record`](@ref)). `nothing` when the sentinel is absent, empty or
-not of that form (`host` a string, `pid` a positive integer, a Boolean not
-being one): a run of a release before 3.6.0, or a sentinel placed by hand.
+([`owner_record`](@ref)). `nothing` when the sentinel is absent, cannot be
+read, is empty or is not of that form (`host` a string, `pid` a positive
+integer that an `Int` holds, a Boolean not being one): a run of a release
+before 3.6.0, or a sentinel placed by hand.
 """
 function run_owner(run_dir::String)
     path = joinpath(run_dir, "RUN_ACTIVE")
     isfile(path) || return nothing
-    return parsed_owner(read(path, String))
+    # A sentinel removed since the test above, or one this process may not
+    # read, names no owner.
+    text = try
+        read(path, String)
+    catch e
+        e isa SystemError || rethrow()
+        return nothing
+    end
+    return parsed_owner(text)
 end
 
 """
@@ -1328,24 +1353,28 @@ short, so a run that was settled while alive is repeated where a consumer
 follows it. This hand-over is made of file operations without a lock: it
 limits the damage of a settlement forced on a run that is alive and does not
 exclude it. Each side reads the sentinels and then acts on what it read.
-Where the judgment of a settlement, or its end
-([`finish_settlement!`](@ref)), falls within the same milliseconds as the
-end of the mission phase, the settlement can still place its sentinel and
-remove the marker of the supervisor, which then writes the tables of an
-interrupted run under a log that says it did not. An owner record names a
-host and a process ID: a settlement made in the process of the supervisor
-itself, or by a process of another container that shares the host name and
-the process ID, carries an equal record and is not told apart. A settlement
-made by release 3.6.0 or earlier does not look at the owner when it ends.
-What the supervisor does not write itself, the figures of a run started
-without them, stays that of the settlement. A settlement refuses a
-directory in which the record of the supervisor appeared in
-`RUN_POSTPROCESSING` after the settlement found the directory stranded and
-before it took it. The snapshot of the run is read before anything is judged
-or written, and the end of the mission phase is judged before anything is
-written, so a directory whose snapshot cannot be read, or whose profile
-cannot be read where the judgment turns on it (no heartbeat file, no
-`RUN_POSTPROCESSING`), stays as it was found. The settlement then holds the
+Before it takes the directory a settlement reads them a second time, and
+refuses a directory that is no longer stranded, or in which the record of
+the supervisor appeared in `RUN_POSTPROCESSING` since it was found stranded.
+Where the taking of a settlement, or its end ([`finish_settlement!`](@ref)),
+falls within the same milliseconds as the end of the mission phase or as the
+end of the supervisor's post-processing, the settlement can still write its
+record, remove the marker of the supervisor or place its sentinel, and the
+tables left are then those of an interrupted run, written by the supervisor
+or by the settlement, under `RUN_COMPLETE`. A settlement begun while the
+supervisor post-processes is not handed back: both write the products of the
+run as it ended, and `RUN_COMPLETE` can stand while the settlement still
+writes. An owner record names a host and a process ID: a settlement made in
+the process of the supervisor itself, or by a process of another container
+that shares the host name and the process ID, carries an equal record and is
+not told apart. A settlement made by release 3.6.0 or earlier does not look
+at the owner when it ends. What the supervisor does not write itself, the
+figures of a run started without them, stays that of the settlement. The
+snapshot of the run is read before anything is judged or written, and the
+end of the mission phase is judged before anything is written, so a
+directory whose snapshot cannot be read, or whose profile cannot be read
+where the judgment turns on it (no heartbeat file, no `RUN_POSTPROCESSING`),
+stays as it was found. The settlement then holds the
 directory under its own owner record and leaves its sentinels through
 [`finish_settlement!`](@ref). Should it fail in between, in a directory
 that cannot be written, that record remains in `RUN_ACTIVE`: the same
@@ -1435,6 +1464,18 @@ function complete_run(
     # heartbeat file beside it is one that could not be removed.
     driver_killed = !returned && any(name -> isfile(sentinel(name)), HEARTBEAT_FILES)
     ended = !driver_killed && (isfile(marker) || mission_ended(run_dir, anchor))
+    # Before anything is written the sentinels are read a second time. A
+    # directory that is no longer stranded was settled while it was judged,
+    # by its supervisor or by another settlement.
+    still_stranded =
+        isfile(sentinel("RUN_ACTIVE")) &&
+        !isfile(sentinel("RUN_COMPLETE")) &&
+        !isfile(sentinel("RUN_ABORTED"))
+    still_stranded || throw(
+        ArgumentError(
+            "[RUN] $run_id is no longer stranded: it was settled while the directory was judged.",
+        ),
+    )
     # A supervisor that reached the end of its mission phase while the
     # directory was judged has written its record into the marker: the run
     # is alive, and nothing has been written here yet.
