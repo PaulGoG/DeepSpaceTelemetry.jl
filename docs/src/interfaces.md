@@ -348,11 +348,17 @@ times of the files with the clock of the caller, so a host renamed since the
 run began, or a data root shared by machines whose clocks differ by the idle
 time, is outside what they guard. A write dated ahead of the caller's clock
 refuses the settlement. A `clock_anchor.toml` that cannot be read, empty or
-cut short, counts as absent.
+cut short, counts as absent, and so does an owner in a `RUN_ACTIVE` that
+cannot be read or whose `pid` no `Int` holds. The script ends with status 0
+when a terminal sentinel stands; with status 2 (since 3.6.1) when it left
+the directory to another process that took it meanwhile; and with status 1
+for a wrong call and for a settlement that was refused or failed, under the
+error of `Supervisor.complete_run`.
 
 A settlement of a run that is alive, forced or made from where its
-supervisor is not seen, closes the directory as `RUN_ABORTED` while the run
-goes on, and adds its rows to the hole feed. Since 3.6.1 the supervisor
+supervisor is not seen, adds its rows to the hole feed and closes the
+directory, as `RUN_ABORTED` while the run is in its mission phase. Since
+3.6.1 the supervisor
 reclaims the directory when its mission phase ends: it withdraws the
 sentinel, writes `RUN_ACTIVE` again under its own record, post-processes the
 run as it ended it, and names the settlement in `supervisor.log`
@@ -361,9 +367,11 @@ of another process that is still at work at that moment has left no
 sentinel yet: the supervisor finds its record in `RUN_ACTIVE`, writes its
 own over it ("A settlement holds this directory while its run is alive"),
 and the settlement, when it ends, finds the supervisor's record there and
-leaves the directory to it. A settlement that sees the supervisor's record
-appear in `RUN_POSTPROCESSING` between finding the directory stranded and
-taking it refuses. The tables are then those of the run. The rows of the
+leaves the directory to it. Before it takes a directory a settlement reads
+the sentinels a second time, and refuses a directory that is no longer
+stranded, or in which the supervisor's record appeared in
+`RUN_POSTPROCESSING` since it was found stranded. The tables are then those
+of the run. The rows of the
 settlement stay in the hole feed, its tables stay as copies under names
 ending in `#1`, and a consumer that acted on the `RUN_ABORTED` while it
 stood has read a record cut short: such a run should be repeated where a
@@ -372,11 +380,15 @@ consumer follows it.
 The hand-over is made of file operations without a lock. It limits the
 damage of a settlement forced on a run that is alive and does not exclude
 it: each side reads the sentinels and then acts on what it read. Where the
-judgment of a settlement, or its end, falls within the same milliseconds as
-the end of the mission phase, the settlement can still place its sentinel
-and remove the supervisor's marker, and the supervisor then writes the
-tables of an interrupted run under `RUN_COMPLETE`, as in 3.6.0, and under a
-log that says it did not. An owner record names a host and a process ID, so
+taking of a directory by a settlement, or its end, falls within the same
+milliseconds as the end of the mission phase or of the supervisor's
+post-processing, the settlement can still write its record, remove the
+supervisor's marker or place its sentinel, and the tables left are then
+those of an interrupted run, the supervisor's or the settlement's, under
+`RUN_COMPLETE`, as in 3.6.0. A settlement begun while the supervisor
+post-processes is not handed back: both write the products of the run as
+it ended, and `RUN_COMPLETE` can stand while the settlement still writes.
+An owner record names a host and a process ID, so
 a settlement made in the process of the supervisor itself, or by a process
 of another container that shares the host name and the process ID, carries
 an equal record and is not told apart. A settlement made by 3.6.0 or

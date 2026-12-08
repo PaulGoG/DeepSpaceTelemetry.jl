@@ -47,49 +47,58 @@ than two whole hours.
   terminal sentinel it finds, writes `RUN_ACTIVE` again under its own
   record, and reports the settlement in `supervisor.log`. A settlement that
   finds another process's record in `RUN_ACTIVE` when it ends leaves the
-  directory to that process, and one that sees the supervisor's record
-  appear in `RUN_POSTPROCESSING` between finding the directory stranded and
-  taking it refuses it. The rows such a settlement added to the hole feed
+  directory to that process. Before it takes a directory a settlement reads
+  the sentinels a second time, and refuses a directory that is no longer
+  stranded, or in which the supervisor's record appeared in
+  `RUN_POSTPROCESSING` since it was found stranded. The rows such a
+  settlement added to the hole feed
   remain, its tables remain as `#1` copies, and a consumer that acted on the
   `RUN_ABORTED` while it stood has read a record cut short: such a run
   should be repeated where a consumer follows it. The hand-over is made of
   file operations without a lock: it limits the damage of a settlement
   forced on a run that is alive and does not exclude it. Outside it lie a
-  settlement whose judgment, or whose end, falls within the same
-  milliseconds as the end of the mission phase; one that carries an equal
-  owner record, made in the supervisor's own process or by a process of
-  another container with the same host name and process ID; and one made by
-  3.6.0 or earlier, which does not look at the owner when it ends. What the
-  supervisor does not write itself, the figures of a run started without
-  them, stays that of the settlement.
+  settlement whose taking of the directory, or whose end, falls within the
+  same milliseconds as the end of the mission phase or of the supervisor's
+  post-processing; one begun while the supervisor post-processes, which is
+  not handed back, so that both write the products of the run as it ended
+  and `RUN_COMPLETE` can stand while the settlement still writes; one that
+  carries an equal owner record, made in the supervisor's own process or by
+  a process of another container with the same host name and process ID;
+  and one made by 3.6.0 or earlier, which does not look at the owner when it
+  ends. What the supervisor does not write itself, the figures of a run
+  started without them, stays that of the settlement.
 - A contact-schedule CSV (`contacts.schedule_csv`) is refused, with a
   `[CONFIG]` error, when it holds its header and no rows, when a row has
   more or fewer fields than the header, or when it is not comma-separated.
   A file without rows ran the daily contact window without a message, and a
   duration typed with a decimal comma was read as its integer part under a
   warning of the parser: a run made from either file should be repeated. A
-  file separated by semicolons or tabs was refused
-  for the form of its instants or, with instants given as dates, accepted by
-  the validation and stopped by a `MethodError` when the run snapshot was
-  written; a header that named no `Start` column under a quoted comma, a
+  file separated by semicolons or tabs was refused for the form of its
+  instants or, with instants given as dates, accepted by the validation and
+  stopped by a `MethodError` when the run snapshot was written; a header
+  that named no `Start` column under a quoted comma, a
   doubled quote or a no-break space ended in an error of the parser. A file
   that cannot be opened, or in an encoding the parser cannot take (UTF-16),
   stopped with a `SystemError` or an `ArgumentError` that did not name the
   key, and is refused with the same `[CONFIG]` error. A duration that is no
   number is reported at its row.
-- An external series (`physics.external_data_path`) is read by the column
-  names that the validation of its header accepts: padding, a no-break space
-  and surrounding quotes do not count. With the default
+- An external series (`physics.external_data_path`) is read by the names of
+  its header as the parser reads it: each column is taken at the place of
+  its name in the header row, whatever the delimiter and wherever that row
+  stands, and padding, a no-break space and surrounding quotes do not count.
+  The validation and the reader judge the same header. With the default
   `physics.external_data_columns = []` the reader did not find `Amplitude`
   under a header such as `Time, Amplitude` and took the first column in its
   place, without a message: the payload of the run was the time column. A
   run made from such a file should be repeated. With the column named, the
-  validation accepted the file and the reader refused it. A header that
-  names a column more than once, padding and quotes apart, is refused by the
-  validation and by the reader: of two columns named `Amplitude` the first
-  was read, and of `Amplitude ` and `Amplitude` the second. Both judge the
-  header as the parser reads it, whatever the delimiter and wherever the
-  header row stands. The validation split the first line on commas: it did
+  validation accepted the file and the reader refused it. A column to be
+  read that the header names more than once, padding and quotes apart, is
+  refused by the validation and by the reader: of two columns named
+  `Amplitude` the first was read, and of `Amplitude ` and `Amplitude` the
+  second. A listed column whose name the parser also gives an unnamed column
+  before it (`Column2` under the header `Time,,Column2`) was read from the
+  unnamed column, without a message: a run made from such a file should be
+  repeated. The validation split the first line on commas: it did
   not find a column named in `physics.external_data_columns` when the file
   is separated by semicolons or tabs, begins with an empty line or ends its
   lines with a carriage return alone, and refused a configuration whose
@@ -98,6 +107,14 @@ than two whole hours.
   than its header is refused: a decimal comma entered the payload as its
   integer part under a warning of the parser, and a run made from such a
   file should be repeated.
+- `external_data_rows` in the provenance of a run from an external series is
+  the number of rows the reader ingests, as the parser counts them. It was
+  the number of lines of the file less one: larger by one for every empty
+  line of the file, and 0 for a file whose lines end with a carriage return
+  alone. The `not_generated` hole of `masks/gaps.csv` ends at that row, and
+  the run adapter takes it for the length of the record, beyond which the
+  payload is zero padding: a run made from a series with an empty line, or
+  with such line ends, should be repeated where either is used.
 - `physics.sample_rate × physics.segment_duration_sec` of 2⁵¹ samples or
   more, or an infinite product, is refused with a `[CONFIG]` error. The
   product of two decimal inputs lies up to one unit in its last place from
@@ -113,8 +130,11 @@ than two whole hours.
   as absent: a process stopped while writing it leaves it empty or cut
   short, and `TelemetryCore.load_clock_anchor` now throws an `ArgumentError`
   for it. The settlement stopped with a `KeyError` or an error of the
-  parser, whatever `force`. A write dated ahead of the caller's clock is
-  reported as such, not as written a negative number of seconds ago.
+  parser, whatever `force`. A `RUN_ACTIVE` that cannot be read, or whose
+  process ID no `Int` holds, names no owner: the settlement stopped on it
+  with a `SystemError` or an `InexactError`, whatever `force`. A write
+  dated ahead of the caller's clock is reported as such, not as written a
+  negative number of seconds ago.
   `scripts/postprocessing/complete_run.jl` refuses an option it does not
   know, and ends with status 2 and a line on the error stream when it left
   the directory to another process.
@@ -145,12 +165,13 @@ than two whole hours.
   one of a work that differs from the work asked by what the quadrature and
   the root search round: by up to 4·10⁻¹² s for works of up to four hours
   and 1.2·10⁻¹³ s for a minute of work, over 22 starts across an 8 h `sine`
-  pass and 400 instants a range of the distance from its end. That
-  difference, over the capacity at the instant, is the error of the instant.
+  pass and 400 instants a range of the distance from its end. Half a
+  millisecond of the grid and that difference over the capacity at the
+  instant bound the error of the instant.
   For a transfer that starts in the pass where it completes the instants lie
   within 1 ms of the exact ones up to 1 s before the end of the pass
   (largest error found 0.64 ms, of which 0.5 ms is the grid); in the last
-  second the largest errors found were 1.4 ms down to 0.5 s, 3.3 ms down to
+  second the largest errors found were 1.4 ms down to 0.5 s, 3.2 ms down to
   0.3 s and 20 ms down to 0.1 s. The statement of 3.4.0, 1 ms up to 0.3 s
   before the end, holds for a transfer of a minute of work (largest error
   found 0.46 ms). A transfer carried over whole passes has a larger work
