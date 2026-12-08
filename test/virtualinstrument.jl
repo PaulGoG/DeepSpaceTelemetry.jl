@@ -388,6 +388,42 @@ end
                 NullLogger(),
             )
         end
+        # Names of padding or quotes alone are no names: the header holds
+        # three of them without a repeated name, and the series is read by
+        # the names it has.
+        blank = joinpath(tmp, "blank_names.csv")
+        write(
+            blank,
+            "Time," *
+            Char(0xa0) *
+            ",\"\"\"\"\"\"," *
+            Char(0xa0)^2 *
+            ",Amplitude\n" *
+            join(("$(k),1,2,3,$(k + 5)" for k in 0:7), "\n") *
+            "\n",
+        )
+        @test TelemetryCore.csv_header(blank) == ["Time", "", "", "", "Amplitude"]
+        for columns in (String[], ["Amplitude"])
+            samples, names = VirtualInstrument.read_external_series(blank, columns)
+            @test names == ["Amplitude"]
+            @test vec(samples) == Float32.(5:12)
+        end
+        samples, names =
+            VirtualInstrument.read_external_series(blank, ["Time", "Amplitude"])
+        @test names == ["Time", "Amplitude"]
+        @test samples == Float32[k + 5j for k in 0:7, j in 0:1]
+        @test_throws "[CONFIG] External data CSV at $blank lacks the column Other" VirtualInstrument.read_external_series(
+            blank,
+            ["Other"],
+        )
+        cfg = valid_test_cfg()
+        cfg["physics"]["data_source"] = "external"
+        cfg["physics"]["external_data_path"] = blank
+        cfg["physics"]["external_data_columns"] = ["Time", "Amplitude"]
+        cfg["physics"]["sample_rate"] = 1.0
+        cfg["physics"]["segment_duration_sec"] = 2.0
+        @test with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger()) isa
+              AbstractDict
     end
 end
 

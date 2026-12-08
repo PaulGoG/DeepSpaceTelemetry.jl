@@ -211,12 +211,15 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     isempty(repeated) || TelemetryCore.config_error(
         "[CONFIG] External data CSV at $resolved names a column more than once, padding and quotes apart: $(join(repeated, ", ")).",
     )
-    DataFrames.rename!(df, normalised)
     isempty(df) && TelemetryCore.config_error(
         "[CONFIG] External data CSV at $resolved contains no rows.",
     )
+    # A column is taken by its place among the normalised names. The table
+    # keeps the names the parser gave it: names of padding or quotes alone
+    # all normalise to the empty name, and a table renamed by them would
+    # hold it more than once.
     if isempty(columns)
-        column = hasproperty(df, :Amplitude) ? df.Amplitude : df[:, 1]
+        column = df[!, something(findfirst(==("Amplitude"), normalised), 1)]
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
@@ -227,10 +230,11 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
     end
     samples = Matrix{Float32}(undef, DataFrames.nrow(df), length(columns))
     for (j, name) in enumerate(columns)
-        hasproperty(df, Symbol(name)) || TelemetryCore.config_error(
+        place = findfirst(==(name), normalised)
+        place === nothing && TelemetryCore.config_error(
             "[CONFIG] External data CSV at $resolved lacks the column $name.",
         )
-        column = df[!, name]
+        column = df[!, place]
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column $name in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
