@@ -42,9 +42,11 @@ downtime, the span of a batch, the grace time, the durations of passes,
 periods and events, the round-trip light time, the spans of the
 post-processing) is below 2⁵³ ms: 2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s. A
 contact pass or a low-latency period lasts at least 1 ms after rounding to
-the millisecond. An instant lies within the years 0000 to 9999; a
-`[[labels]]` row lies less than 2⁵³ ms after the payload origin, and a
-marker fewer than 2⁵³ payload rows from it. An integer key holds an integer
+the millisecond. The instants of a run lie within the years 0000 to 9999,
+which its tables hold with four digits: every instant of the configuration,
+the record of the run from its payload origin to the end of the mission,
+and the rows of a `[[labels]]` span. A marker lies fewer than 2⁵³ payload
+rows from the payload origin. An integer key holds an integer
 of 64 bits, the recorder fewer than 2⁵³ batches, a log up to its rotation
 fewer than 2⁵³ bytes, and a batch fewer than 2⁶³ payload rows. A value
 beyond these is refused by its key.

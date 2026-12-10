@@ -10,10 +10,13 @@ Corrections of the minors that the review of 3.6.1 left open. The run
 products of the twelve shipped scenarios are unchanged. The changes concern
 configurations and inputs that are now refused by name where they ended in
 an error of the runtime, entered the payload or a table otherwise than they
-were written, or passed a budget they exceed. The bounds are enforced where
-a configuration is read, the snapshot of a finished run included: a run
-directory whose snapshot holds a value refused below is read with the same
-error by the stage that needs the value (upgrade notes).
+were written, or passed a budget they exceed. The bounds on durations,
+counts, integers and the years of an instant are enforced by the functions
+that read a configuration, which also read the snapshot of a finished run: a
+run directory whose snapshot holds such a value is read with the same error
+by the stage that needs it (upgrade notes). The bounds on the rows of a
+batch, on label and marker rows and on the record of a run are those of the
+validation of a live configuration.
 
 ### Fixed
 - A configuration value that becomes an instant or a period of the mission
@@ -44,19 +47,32 @@ error by the stage that needs the value (upgrade notes).
 - A batch of 2⁶³ payload rows or more (`physics.batch_size` times the
   samples of a segment) is refused by the validation: the row count of a
   batch, an integer product, wrapped.
-- A `[[labels]]` row is refused where its instant lies 2⁵³ ms or more after
-  the payload origin, and a marker where it lies 2⁵³ payload rows or more
-  from it. The instant of a row was computed through an integer product
-  that wraps from 9.2·10¹⁵ rows on: a span ending at row 10¹⁶ of a payload
-  at 4 Hz was written to `label_spans.csv` with its end in the year 4632,
-  without a message. An instant beyond the range of the clock, and the row
-  of a marker beyond 2⁶³, ended in an `InexactError`. The instant is now
-  computed in floating point; rows below 2⁵³ give the same instants.
+- An instant outside the years 0000 to 9999 is no longer written to a table
+  of a run. The tables hold a year of four digits, and the format wrote the
+  last four digits of any other year, without its sign: a `[[labels]]` span
+  ending at row 3.6·10¹³ of a payload at 4 Hz, in the year 287 233, was
+  written to `label_spans.csv` with its end in the year 7233, without a
+  message. The table writer now refuses such an instant, and the validation
+  refuses a run whose record, from the payload origin to the end of the
+  mission, leaves those years, and a `[[labels]]` row whose instant does.
+- The instant of a payload row is computed in floating point. As an
+  integer, a thousand times the row wrapped from 9.2·10¹⁵ rows on: row 10¹⁶
+  at 4 Hz gave an instant 67 million years before the origin. Rows below
+  2⁵³ give the same instants as before. A marker 2⁵³ payload rows or more
+  from the payload origin is refused; its row ended in an `InexactError`
+  from 2⁶³.
+- The label-span table clips the instants of an event, a pass or a
+  low-latency period to the mission record before it converts them to
+  payload rows. At sample rates from about 3.4·10⁵ Hz a window that ends
+  near the bound of a duration put its row beyond 2⁶³, and the table ended
+  in an `InexactError`: a low-latency period of 2.4·10⁹ h at 1.1·10⁶ Hz,
+  for one. The rows written are unchanged.
 - An instant of the configuration (`simulation.start_sim_time`, the time of
   a marker, the start of a pass or of a low-latency period) outside the
-  years 0000 to 9999 is refused. A string could hold any year, and with an
+  years 0000 to 9999 is refused. A string could hold any year: with an
   epoch near the end of the range of `DateTime` the end of the mission
-  preceded its start.
+  preceded its start, and a year of nine digits could come back as one of
+  four. The year of a string is judged as it is written.
 - The storage estimate takes two products in floating point that it took
   as integers. With `packet_loss.max_retries = 4611686018427387904` the
   product with the batch count wrapped: the event logs of a run of 60
@@ -75,8 +91,10 @@ error by the stage that needs the value (upgrade notes).
   `physics.external_data_path`, as not UTF-8 text. Its header, read as text
   with NUL characters in it, passed the validation under the default column
   list, and the run stopped before its start with
-  "Symbol name may not contain \0". The encoding is judged by the first two
-  rows as the parser reads them, so a compressed series is read as before.
+  "Symbol name may not contain \0". The encoding is judged by the header
+  row and the head of the second row as the parser reads them, so a
+  compressed series, and one with a NUL character in a cell of text, are
+  read as before.
 - A finite value of an external series that rounds to an infinite `Float32`
   (the largest is 3.4028235·10³⁸) is refused with its column and its data
   row. It entered the payload as an infinite sample. `NaN` and infinite
