@@ -542,8 +542,18 @@ function label_span_table(run_dir::String)
         push!(lasts, r2)
         return nothing
     end
-    time_span!(class, type, label, start::DateTime, stop::DateTime) =
-        span!(class, type, label, max(row_of(start), 1), min(row_of(stop) - 1, row_end))
+    # Instants are clipped to the mission record before they become rows:
+    # an event, a pass or a period may end so far beyond it that its row
+    # leaves the integer range. The rows are the same, the conversion being
+    # monotone.
+    clipped(t::DateTime) = clamp(t, origin, t_end)
+    time_span!(class, type, label, start::DateTime, stop::DateTime) = span!(
+        class,
+        type,
+        label,
+        max(row_of(clipped(start)), 1),
+        min(row_of(clipped(stop)) - 1, row_end),
+    )
 
     time_span!("initial_downtime", "", "", origin, start_sim)
     for s in TelemetryCore.label_settings(cfg)

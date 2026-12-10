@@ -108,3 +108,132 @@ end
         @test isempty(states[3].link_live)
     end
 end
+
+@testset "Label spans of events far beyond the mission" begin
+    # A directory that holds the snapshot of a mission of one day on the tick
+    # clock, at `rate` samples per second, with the sections given.
+    function snapshot_dir(rate, sections::Pair...; validate = true)
+        cfg = valid_test_cfg()
+        delete!(cfg["simulation"], "speed_up")
+        delete!(cfg["simulation"], "mission_wall_seconds")
+        cfg["simulation"]["mode"] = "tick"
+        cfg["simulation"]["mission_days"] = 1.0
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}("sample_rate" => rate, "segment_duration_sec" => 1.0),
+        )
+        for (section, content) in sections
+            cfg[section] = content
+        end
+        validate && with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger())
+        dir = mktempdir()
+        open(io -> TOML.print(io, cfg), joinpath(dir, "config_snapshot.toml"), "w")
+        return dir
+    end
+    event_dir(rate, event) =
+        snapshot_dir(rate, "disruption" => Dict{String,Any}("events" => Any[event]))
+    spans(dir) = [
+        (String(r.Class), r.RowFirst, r.RowLast) for
+        r in eachrow(with_logger(() -> Masks.label_span_table(dir), NullLogger()))
+    ]
+
+    # Disruption events
+    dir = event_dir(
+        4.0,
+        Dict{String,Any}(
+            "start_day" => 0.25,
+            "duration_hours" => 2.0,
+            "recovery_hours" => 1.0,
+        ),
+    )
+    @test spans(dir) == [
+        ("contact", 28801, 144000),
+        ("blackout", 86401, 115200),
+        ("recovery", 115201, 129600),
+    ]
+
+    # Blackout clipped to the mission, recovery beyond it
+    long_event = Dict{String,Any}(
+        "start_day" => 0.25,
+        "duration_hours" => 2.5e9,
+        "recovery_hours" => 2.5e9,
+    )
+    dir = event_dir(4.0, long_event)
+    @test spans(dir) == [("contact", 28801, 144000), ("blackout", 86401, 345600)]
+
+    # The instants must be clipped to the mission before they are converted to rows
+    dir = event_dir(1.0e6, long_event)
+    @test spans(dir) == [
+        ("contact", 7_200_000_001, 36_000_000_000),
+        ("blackout", 21_600_000_001, 86_400_000_000),
+    ]
+
+    # A generation gap beyond the mission leaves no span
+    dir = event_dir(
+        1.0e6,
+        Dict{String,Any}(
+            "start_day" => 1.0e8,
+            "duration_hours" => 2.5e9,
+            "affects" => "generation",
+        ),
+    )
+    @test spans(dir) == [("contact", 7_200_000_001, 36_000_000_000)]
+
+    # Passes and low-latency periods of 2.4e9 h, at 4 Hz and at 1.1e6 Hz
+    contacts_low_latency = Dict{String,Any}(
+        "low_latency_periods" => Any[Dict{String,Any}(
+            "start" => "2035-01-01T06:00:00",
+            "duration_hours" => 2.4e9,
+        )],
+    )
+    dir = snapshot_dir(4.0, "contacts" => contacts_low_latency)
+    @test spans(dir) == [("low_latency", 1, 345600), ("contact", 28801, 144000)]
+    dir = snapshot_dir(1.1e6, "contacts" => contacts_low_latency)
+    @test spans(dir) ==
+          [("low_latency", 1, 95_040_000_000), ("contact", 7_920_000_001, 39_600_000_000)]
+
+    contacts_pass = Dict{String,Any}(
+        "passes" => Any[Dict{String,Any}(
+            "start" => "2035-01-01T08:00:00",
+            "duration_hours" => 2.4e9,
+        )],
+    )
+    dir = snapshot_dir(4.0, "contacts" => contacts_pass)
+    @test spans(dir) == [("contact", 28801, 345600)]
+    dir = snapshot_dir(1.1e6, "contacts" => contacts_pass)
+    @test spans(dir) == [("contact", 7_920_000_001, 95_040_000_000)]
+
+    events_marker = Dict{String,Any}(
+        "markers" => Any[Dict{String,Any}(
+            "time" => "2035-01-01T07:00:00",
+            "label" => "m",
+            "low_latency_after_hours" => 1.0,
+            "low_latency_duration_hours" => 2.4e9,
+        )],
+    )
+    dir = snapshot_dir(4.0, "events" => events_marker)
+    @test spans(dir) == [("contact", 28801, 144000), ("low_latency", 28801, 345600)]
+    dir = snapshot_dir(1.1e6, "events" => events_marker)
+    @test spans(dir) == [
+        ("contact", 7_920_000_001, 39_600_000_000),
+        ("low_latency", 7_920_000_001, 95_040_000_000),
+    ]
+
+    # A label span beyond the year 9999: kept in a snapshot, refused on writing
+    dir = snapshot_dir(
+        4.0,
+        "labels" => Any[Dict{String,Any}(
+            "label" => "span",
+            "label_start_index" => 1,
+            "label_end_index" => 10^16,
+        )];
+        validate = false,
+    )
+    @test ("label", 1, 10^16) in spans(dir)
+    @test_throws ArgumentError with_logger(() -> Masks.write_label_spans(dir), NullLogger())
+    @test_throws "outside the years 0000 to 9999" with_logger(
+        () -> Masks.write_label_spans(dir),
+        NullLogger(),
+    )
+    @test !isfile(joinpath(dir, "label_spans.csv"))
+end
