@@ -126,6 +126,7 @@ DeepSpaceTelemetry.TelemetryCore.backup_existing
 DeepSpaceTelemetry.TelemetryCore.backup_existing_dir
 DeepSpaceTelemetry.TelemetryCore.TIMESTAMP_COLUMNS
 DeepSpaceTelemetry.TelemetryCore.timestamp_text
+DeepSpaceTelemetry.TelemetryCore.TABLE_YEARS
 DeepSpaceTelemetry.TelemetryCore.read_table
 DeepSpaceTelemetry.TelemetryCore.parse_table
 DeepSpaceTelemetry.TelemetryCore.write_table

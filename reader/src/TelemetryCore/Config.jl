@@ -130,14 +130,15 @@ end
     wide_encoding(path::AbstractString) -> Bool
 
 Whether a CSV file is in UTF-16 or UTF-32, judged by its first two rows as
-the parser reads them, as text: such a file reads as UTF-8 text with a NUL
-character beside every ASCII character it holds, and its byte-order mark, if
-it has one, opens the first cell with the bytes `FF FE` or `FE FF`. The
-second row is read because a single column whose name holds no ASCII
-character leaves no NUL in the header row; a digit of its first number does.
-The rows are read after decompression, as the table is, and without the test
-of their length. A file of one column, no mark, and no ASCII character in
-its first two rows is not recognised.
+the parser reads them, as text. Such a file reads as UTF-8 text with a NUL
+character beside every ASCII character it holds: the header row holds one
+wherever it holds a delimiter or an ASCII letter, and the line end of the
+header leaves one at the head of the second row (little-endian) or at the
+end of the first (big-endian). A byte-order mark opens the first cell with
+the bytes `FF FE` or `FE FF`. The test is therefore a NUL in the header row,
+a NUL at the head of the second row, or a mark; a NUL elsewhere in a UTF-8
+file, in a cell of text, is none of these. The rows are read after
+decompression, as the table is, and without the test of their length.
 """
 function wide_encoding(path::AbstractString)
     rows = CSV.read(
@@ -152,10 +153,8 @@ function wide_encoding(path::AbstractString)
     isempty(rows) && return false
     mark = first(codeunits(coalesce(rows[1, 1], "")), 2)
     (mark == [0xff, 0xfe] || mark == [0xfe, 0xff]) && return true
-    return any(
-        column -> any(cell -> !ismissing(cell) && '\0' in cell, column),
-        eachcol(rows),
-    )
+    any(cell -> !ismissing(cell) && '\0' in cell, rows[1, :]) && return true
+    return size(rows, 1) >= 2 && startswith(coalesce(rows[2, 1], ""), '\0')
 end
 
 """
@@ -2023,7 +2022,9 @@ already parsed, strings are read as ISO-8601; anything else is rejected
 with a `[CONFIG]` error naming `name`. So is an instant outside the years
 0000 to 9999, which a string can hold: the spans of the configuration, each
 below 2⁵³ ms, are added to these instants, and the sum stays within the
-range of `DateTime` for them.
+range of `DateTime` for them. The year of a string is judged as written, by
+its digits: one of nine digits can pass the range of `DateTime` and come
+back as a year of four.
 """
 function parsed_datetime(v, name::String)
     instant = if v isa DateTime
@@ -2040,8 +2041,9 @@ function parsed_datetime(v, name::String)
             config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
         end
     end
-    0 <= Dates.year(instant) <= 9999 ||
-        config_error("[CONFIG] $name = $instant lies outside the years 0000 to 9999.")
+    written = v isa AbstractString ? occursin(r"^\s*[0-9]{1,4}-", v) : true
+    (written && 0 <= Dates.year(instant) <= 9999) ||
+        config_error("[CONFIG] $name = $v lies outside the years 0000 to 9999.")
     return instant
 end
 

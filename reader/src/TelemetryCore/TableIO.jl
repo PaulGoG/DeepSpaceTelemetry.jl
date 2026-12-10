@@ -69,10 +69,28 @@ const TEXT_COLUMNS = (:Batch, :Event, :Cause, :Class, :Type, :Label, :Component)
 The lexical form of an instant in the run-directory tables:
 `yyyy-mm-ddTHH:MM:SS.s`, the seconds with at least one and at most three
 decimals (`2035-01-04T12:00:36.0`, `2026-09-24T02:01:17.051`). `missing`
-stays `missing`.
+stays `missing`. The form holds a year of four digits: an instant outside
+the years 0000 to 9999 is an `ArgumentError`, where the format would write
+the last four digits of its year without a sign.
 """
-timestamp_text(t::DateTime) = Dates.format(t, Dates.ISODateTimeFormat)
+function timestamp_text(t::DateTime)
+    TABLE_YEARS[1] <= t < TABLE_YEARS[2] || throw(
+        ArgumentError(
+            "the instant $t lies outside the years 0000 to 9999, which the tables of a run hold with four digits.",
+        ),
+    )
+    return Dates.format(t, Dates.ISODateTimeFormat)
+end
 timestamp_text(::Missing) = missing
+
+"""
+    TABLE_YEARS
+
+The first instant of the year 0000 and of the year 10000: the instants of a
+run lie from the one up to, and not including, the other
+([`timestamp_text`](@ref)).
+"""
+const TABLE_YEARS = (DateTime(0), DateTime(10000))
 
 """
     read_table(path::AbstractString; kwargs...) -> DataFrame

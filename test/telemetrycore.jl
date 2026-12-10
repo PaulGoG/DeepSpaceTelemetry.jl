@@ -2746,6 +2746,36 @@ end
         @test TelemetryCore.wide_encoding(path) == true
         write(path, text)
         @test TelemetryCore.wide_encoding(path) == false
+
+        # A NUL in a cell of a column that is not read is no sign of another encoding.
+        write(path, "Time,Note,Amplitude\n0,\0,1.0\n1,a,2.0\n")
+        @test TelemetryCore.wide_encoding(path) == false
+        @test TelemetryCore.csv_header(path) == ["Time", "Note", "Amplitude"]
+        cfg = valid_test_cfg()
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}(
+                "data_source" => "external",
+                "external_data_path" => path,
+                "sample_rate" => 1.0,
+                "segment_duration_sec" => 2.0,
+            ),
+        )
+        @test refusal(cfg) === nothing
+
+        # A gzipped series: its raw bytes hold NUL bytes, the parser reads it
+        # after decompression.
+        packed = joinpath(dir, "packed.csv.gz")
+        write(
+            packed,
+            hex2bytes(
+                "1f8b08000000000002ff0bc9cc4dd571cc2dc8c92c294d49e532d031e432d431e202007b450da517000000",
+            ),
+        )
+        @test 0x00 in read(packed)
+        @test TelemetryCore.wide_encoding(packed) == false
+        @test TelemetryCore.csv_header(packed) == ["Time", "Amplitude"]
+        @test TelemetryCore.csv_row_count(packed) == 2
     end
 
     # Group F: label rows, marker instants and the years of an instant.
@@ -2762,17 +2792,20 @@ end
         )]
         return cfg
     end
-    # The valid configuration samples at 4 Hz.
-    @test refusal(labelled(1, 36_000_000_000_000)) === nothing
-    err = refusal(labelled(1, 36_100_000_000_000))
+    # The valid configuration starts at 2035-01-01T06:00:00 and samples at 4 Hz;
+    # the bound of a row is the year 9999: 251 351 056 800 000 ms to the first
+    # instant of the year 10000, that is 1 005 404 227 200 rows.
+    @test Dates.value(DateTime(10000) - DateTime(2035, 1, 1, 6)) == 251_351_056_800_000
+    @test refusal(labelled(1, 1_005_404_227_199)) === nothing
+    err = refusal(labelled(1, 1_005_404_227_200))
     @test err isa ArgumentError
     @test err.msg ==
-          "[CONFIG] labels[1].label_end_index = 36100000000000 lies 9.025e12 s after the payload origin at physics.sample_rate = 4.0 Hz, beyond the millisecond grid: a payload row lies below 2$sup53 ms (9.0$(dot)10$(Char(0x00b9))$(Char(0x00b2)) s)."
+          "[CONFIG] labels[1].label_end_index = 1005404227200 lies 2.513510568e11 s after the payload origin (2035-01-01T06:00:00) at physics.sample_rate = 4.0 Hz, beyond the year 9999: the tables of a run hold years of four digits."
     err = refusal(labelled(10^16, 10^16))
     @test err isa ArgumentError
     @test startswith(
         err.msg,
-        "[CONFIG] labels[1].label_start_index = 10000000000000000 lies 2.5e15 s after the payload origin",
+        "[CONFIG] labels[1].label_start_index = 10000000000000000 lies 2.5e15 s after the payload origin (2035-01-01T06:00:00)",
     )
 
     function marked(time)
@@ -2791,7 +2824,7 @@ end
     @test err isa ArgumentError
     @test startswith(
         err.msg,
-        "[CONFIG] The time of the marker \"far\" (9999-12-31T00:00:00) lies ",
+        "[CONFIG] events.markers: the time of the marker \"far\" (9999-12-31T00:00:00) lies ",
     )
     @test occursin(
         "payload rows from the payload origin at physics.sample_rate = 1.0e8 Hz: a payload row is counted below 2$sup53.",
@@ -2818,4 +2851,51 @@ end
         err.msg,
         "[CONFIG] simulation.start_sim_time = 292277025-01-01T00:00:00 lies outside the years 0000 to 9999",
     )
+    # A year of nine digits passes the range of DateTime and comes back near
+    # 2034: it is judged as written. So is a year of five digits.
+    @test_throws "[CONFIG] x = 584556084-01-01T00:00:00 lies outside the years 0000 to 9999" TelemetryCore.parsed_datetime(
+        "584556084-01-01T00:00:00",
+        "x",
+    )
+    @test_throws "lies outside the years 0000 to 9999" TelemetryCore.parsed_datetime(
+        "02035-01-01T00:00:00",
+        "x",
+    )
+    @test TelemetryCore.parsed_datetime(DateTime(2035), "x") == DateTime(2035)
+    @test TelemetryCore.parsed_datetime("2035-01-01", "x") == DateTime(2035)
+
+    # (e) The record of a run within the years 0000 to 9999: 10 s of wall time
+    # at a speed-up of 3600 are a mission of 10 h.
+    late = set(valid_test_cfg(), "simulation", "start_sim_time", "9999-12-31T00:00:00")
+    @test refusal(late) === nothing
+    set(late, "simulation", "mission_wall_seconds", 100.0)
+    err = refusal(late)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] The run spans 9999-12-31T00:00:00 to 10000-01-04T04:00:00 (simulation.start_sim_time",
+    )
+    early = set(valid_test_cfg(), "simulation", "start_sim_time", "0000-01-01T00:00:00")
+    @test refusal(early) === nothing
+    set(early, "simulation", "initial_downtime_days", 1.0)
+    err = refusal(early)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] The run spans -0001-12-31T00:00:00 to 0000-01-01T10:00:00 (simulation.start_sim_time",
+    )
+
+    # (f) The text of an instant in a table.
+    @test TelemetryCore.timestamp_text(DateTime(9999, 12, 31, 23, 59, 59, 999)) ==
+          "9999-12-31T23:59:59.999"
+    @test TelemetryCore.timestamp_text(DateTime(0)) == "0000-01-01T00:00:00.0"
+    @test_throws ArgumentError TelemetryCore.timestamp_text(DateTime(10000))
+    @test_throws "outside the years 0000 to 9999" TelemetryCore.timestamp_text(
+        DateTime(-1, 12, 31),
+    )
+    # The format would write the year 287234 as 7234.
+    @test_throws "the instant 287234-01-01T00:00:00 lies outside the years 0000 to 9999" TelemetryCore.timestamp_text(
+        DateTime(287234),
+    )
+    @test TelemetryCore.timestamp_text(missing) === missing
 end

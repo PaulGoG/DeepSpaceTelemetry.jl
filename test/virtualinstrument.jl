@@ -606,6 +606,18 @@ end
         # A column of true and false gives ones and zeros.
         path = written("read_6.csv", "Time,Amplitude\n0,true\n1,false\n2,true\n")
         @test column(path) == Float32[1.0, 0.0, 1.0]
+        # A NUL in a cell of text that is not read is no sign of another encoding.
+        path = written("note.csv", "Time,Note,Amplitude\n0,\0,1.0\n1,a,2.0\n")
+        @test column(path) == Float32[1.0, 2.0]
+        # A gzipped series is read after decompression.
+        path = joinpath(dir, "packed.csv.gz")
+        write(
+            path,
+            hex2bytes(
+                "1f8b08000000000002ff0bc9cc4dd571cc2dc8c92c294d49e532d031e432d431e202007b450da517000000",
+            ),
+        )
+        @test column(path) == Float32[1.0, 2.0]
 
         # A name listed twice.
         path = written("listed.csv", "A,B\n1,2\n3,4\n")
