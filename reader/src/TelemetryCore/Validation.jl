@@ -40,11 +40,16 @@ Errors:
   - a `[[labels]]` row whose instant on the payload grid lies 2⁵³ ms or more
     after the payload origin, and a marker 2⁵³ payload rows or more from it;
     the origin is that of the run to come ([`configured_payload_origin`](@ref))
-  - a gap in generation that starts within the mission and whose end,
-    rounded up to the segment grid, lies 2⁶³ payload rows or more after the
-    payload origin: the hole feed and the gap table record that row
-  - a mission span that rounds to 0 ms, and, under the daily generator, a
-    `telemetry.session_duration_hours` that rounds to 0 s
+  - a gap in generation that the content clock of the emitter can reach
+    (one that starts no later than one segment after the end of the
+    mission, or than the end of an earlier such gap) and whose end, taken
+    one segment later, lies 2⁶³ payload rows or more after the payload
+    origin: the hole feed and the gap table record the row of that end
+  - a mission span that rounds to 0 ms
+  - under the daily generator with a seasonal extension of 1 s or more, a
+    `contacts.season_period_days` for which the seasonal phase
+    `2π (day of year − peak) / period` is not finite on some day of a year
+    (a period below about 10⁻³⁰⁵ days)
   - `data_source = "external"` with a missing file, with a file in UTF-16 or
     UTF-32, with a header that names a column to be read more than once
     (padding and quotes apart), or with an `external_data_columns` entry
@@ -65,8 +70,13 @@ Warnings:
     channel never recovers), and loss saturation: the worst-state
     per-attempt loss times the largest `loss_multiplier` reaches 1, so every
     transfer fails in that regime
+  - under the daily generator, a `telemetry.session_duration_hours` that
+    rounds to 0 s (the window has no length where neither the seasonal
+    extension nor an exception gives it one)
   - disruption events that start at or after mission end (they never
-    fire), black out the link to mission end, or have their blackout +
+    fire, but for a gap in generation within reach of the content clock of
+    the emitter, which may open), black out the link to mission end, or
+    have their blackout +
     recovery tail truncated by it; overlapping events (capacity composes as
     the minimum, the loss multiplier as the maximum); `loss_multiplier < 1`
     (no effect) or NaN (no loss while the event is active)
@@ -296,12 +306,26 @@ function validate_config(cfg::AbstractDict)
     )
         @warn "[CONFIG] contacts.seasonal_extension_hours > 0 without contacts.season_peak_day_of_year: the default peak day is 172, while the shipped scenarios set 89 (manual, Physics page)."
     end
-    # The daily window is counted in whole seconds: one that rounds to none
-    # would be a mission without contact.
+    # The daily window is counted in whole seconds. One that rounds to none
+    # has no length on a date where neither the seasonal term nor an
+    # exception gives it one: runnable, and worth a word.
+    if isempty(contact_plan.passes) && tel_settings.session_duration.value == 0
+        @warn "[CONFIG] telemetry.session_duration_hours rounds to 0 s: the daily contact window has no length on a date where neither contacts.seasonal_extension_hours nor an entry of [[contacts.exceptions]] gives it one."
+    end
+    # The daily generator extends the pass by the cosine of the seasonal
+    # phase 2π (day of year − peak) / period, taken up to `farthest` days
+    # from the peak day: it is finite on every day of a year, or refused.
+    # Judged here and not where the key is read: a snapshot is read as it
+    # ran.
+    farthest = max(
+        contact_plan.season_peak_day_of_year - 1.0,
+        366.0 - contact_plan.season_peak_day_of_year,
+    )
     isempty(contact_plan.passes) &&
-        tel_settings.session_duration.value == 0 &&
+        round(Int, 3600 * contact_plan.seasonal_extension_hours) != 0 &&
+        !isfinite(2π * farthest / contact_plan.season_period_days) &&
         config_error(
-            "[CONFIG] telemetry.session_duration_hours rounds to 0 s: the daily contact window is counted in whole seconds and lasts at least one.",
+            "[CONFIG] contacts.season_period_days = $(contact_plan.season_period_days) is too short: the seasonal phase 2π · days / period is not finite $farthest days from season_peak_day_of_year = $(contact_plan.season_peak_day_of_year).",
         )
     # Label rows and marker instants are placed on the payload grid when the
     # run starts (label_spans.csv, markers.csv): each must be countable
@@ -374,6 +398,37 @@ function validate_config(cfg::AbstractDict)
     end
 
     # -- [disruption] --
+    # The gaps in generation that the content clock of the emitter can
+    # reach. The clock runs up to one segment past the end of the mission
+    # and jumps to the end of each gap it opens, rounded up to the segment
+    # grid, where it may stand inside the next gap and open that one too.
+    # The emitter logs the end of a gap ahead of the mission clock, and the
+    # hole feed and the gap table place it on the payload grid
+    # (`payload_time_row`): its row must be a 64-bit integer. The end is
+    # taken one whole segment later, an upper bound of its rounding.
+    segment_ms = ceil(Int, 1000 * segment_duration_sec)
+    reach = t_start + Millisecond(round(Int, mission_days * MS_PER_DAY) + segment_ms)
+    gaps_by_start = sort!(
+        [
+            (
+                t_start + Millisecond(round(Int, ev.start_day * MS_PER_DAY)),
+                Millisecond(round(Int, ev.duration_hours * MS_PER_HOUR)),
+                i,
+            ) for (i, ev) in enumerate(events) if ev.affects == "generation"
+        ];
+        by = first,
+    )
+    reached = Set{Int}()
+    for (gap_start, span, i) in gaps_by_start
+        gap_start <= reach || break
+        gap_ms = Dates.value(gap_start + span - origin) + segment_ms
+        rows = gap_ms * physics.sample_rate / 1000
+        rows < 2.0^63 || config_error(
+            "[CONFIG] disruption.events[$i]: the end of the gap in generation, taken one segment later as the emitter rounds it up to the segment grid, lies $rows payload rows after the payload origin at physics.sample_rate = $(physics.sample_rate) Hz. The hole feed and the gap table record the row of that end, which is counted below 2⁶³ (9.2·10¹⁸).",
+        )
+        push!(reached, i)
+        reach = max(reach, gap_start + span + Millisecond(segment_ms))
+    end
     event_windows = Tuple{Float64,Float64,Int}[] # (start_h, end_h incl. ramp, event index)
     for (i, ev) in enumerate(events)
         link = ev.affects == "link"
@@ -383,22 +438,11 @@ function validate_config(cfg::AbstractDict)
             @warn "[CONFIG] disruption.events[$i].loss_multiplier < 1 has no effect: the loss multiplier of an event is at least 1."
         end
         end_h = ev.start_day * 24.0 + ev.duration_hours + ev.recovery_hours
-        if !link && ev.start_day < mission_days
-            # The emitter logs the end of a gap in generation when the gap
-            # opens, rounded up to the segment grid, and the hole feed and
-            # the gap table place it on the payload grid
-            # (`payload_time_row`): its row must be a 64-bit integer.
-            gap_end =
-                t_start +
-                Millisecond(round(Int, ev.start_day * MS_PER_DAY)) +
-                Millisecond(round(Int, ev.duration_hours * MS_PER_HOUR))
-            gap_ms = Dates.value(gap_end - origin) + ceil(Int, 1000 * segment_duration_sec)
-            rows = gap_ms * physics.sample_rate / 1000
-            rows < 2.0^63 || config_error(
-                "[CONFIG] disruption.events[$i]: the gap in generation ends $rows payload rows after the payload origin at physics.sample_rate = $(physics.sample_rate) Hz. The hole feed and the gap table record the row of that end, which is counted below 2⁶³ (9.2·10¹⁸).",
-            )
-        end
-        if ev.start_day >= mission_days
+        if ev.start_day >= mission_days && i in reached
+            # A gap in generation at or after the end of the mission that
+            # the content clock of the emitter can still reach.
+            @warn "[CONFIG] disruption.events[$i] starts on mission day $(ev.start_day), at or after the end of the mission ($(round(mission_days, digits=2)) days), within reach of the content clock of the emitter (one segment past that end, or the end of an earlier gap in generation): its gap may be opened and logged ahead of the mission clock."
+        elseif ev.start_day >= mission_days
             # Inclusive boundary: an event at the exact final instant is
             # never simulated either.
             @warn "[CONFIG] disruption.events[$i] starts on mission day $(ev.start_day) but the mission spans only $(round(mission_days, digits=2)) days: the event never fires."

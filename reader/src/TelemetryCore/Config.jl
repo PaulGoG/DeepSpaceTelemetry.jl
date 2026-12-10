@@ -2149,9 +2149,9 @@ gives the plain daily window.
     window, cosine-modulated over `season_period_days > 0` (default 365.25)
     and peaking at `season_peak_day_of_year ∈ [1, 366]` (default 172);
     `telemetry.session_duration_hours` plus the extension may not exceed
-    24 h. Where the daily generator applies an extension of 1 s or more, the
-    seasonal phase `2π (day of year − peak) / period` is finite on every day
-    of a year: a period of about 10⁻³⁰⁵ days or more.
+    24 h. The validation of a live configuration refuses a period for which
+    the seasonal phase `2π (day of year − peak) / period` is not finite on
+    some day of a year, where the daily generator applies an extension.
   - `[[contacts.passes]]` (`start` datetime, `duration_hours > 0`) or
     `schedule_csv` (columns `Start`, `DurationHours`, comma-separated, one
     pass per row and at least one; relative paths resolve against the
@@ -2274,17 +2274,6 @@ function contacts_settings(cfg::AbstractDict)
             "[CONFIG] contact passes overlap: $(passes[i-1].start) – $(passes[i-1].stop) and $(passes[i].start) – $(passes[i].stop).",
         )
     end
-
-    # The daily generator extends the pass by the cosine of the seasonal
-    # phase 2π (day of year − peak) / period, taken up to `farthest` days
-    # from the peak day: it is finite on every day of a year, or refused.
-    farthest = max(peak - 1.0, 366.0 - peak)
-    isempty(passes) &&
-        round(Int, 3600 * extension) != 0 &&
-        !isfinite(2π * farthest / period) &&
-        config_error(
-            "[CONFIG] contacts.season_period_days = $period is too short: the seasonal phase 2π · days / period is not finite $farthest days from season_peak_day_of_year = $peak.",
-        )
 
     exceptions = Dict{Date,Tuple{Time,Second}}()
     exception_entries = get(c, "exceptions", Any[])

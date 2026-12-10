@@ -1722,7 +1722,9 @@ end
     # and overflows below 2 pi 194 / floatmax = 6.78e-306 days.
     for period in (6.7e-306, 1.0e-306, 5.0e-324)
         cfg = seasonal("season_period_days" => period, "seasonal_extension_hours" => 1.0)
-        @test_throws refusal * string(period) TelemetryCore.contacts_settings(cfg)
+        # The accessor also reads the snapshot of a finished run and takes
+        # the period: the validation of a live configuration refuses it.
+        @test TelemetryCore.contacts_settings(cfg).season_period_days == period
         @test_throws refusal * string(period) TelemetryCore.validate_config(cfg)
     end
     for period in (6.9e-306, 1.0e-300, 365.25, Inf)
@@ -1736,12 +1738,10 @@ end
         "seasonal_extension_hours" => 1.0,
         "season_peak_day_of_year" => 1.0,
     )
-    @test_throws refusal * "1.27e-305" TelemetryCore.contacts_settings(
-        peak_first(1.27e-305),
-    )
+    @test_throws refusal * "1.27e-305" TelemetryCore.validate_config(peak_first(1.27e-305))
     @test TelemetryCore.validate_config(peak_first(1.28e-305)) isa AbstractDict
     # The message names the days and the peak day.
-    @test_throws "194.0 days from season_peak_day_of_year = 172.0" TelemetryCore.contacts_settings(
+    @test_throws "194.0 days from season_peak_day_of_year = 172.0" TelemetryCore.validate_config(
         seasonal("season_period_days" => 1.0e-306, "seasonal_extension_hours" => 1.0),
     )
     # Where the generator takes no phase the period is not judged: no
@@ -1761,7 +1761,7 @@ end
         @test TelemetryCore.validate_config(cfg) isa AbstractDict
     end
     # An extension of half a second rounds to 1 s: the phase is taken.
-    @test_throws refusal TelemetryCore.contacts_settings(
+    @test_throws refusal TelemetryCore.validate_config(
         seasonal("season_period_days" => 1.0e-306, "seasonal_extension_hours" => 1.4e-4),
     )
 end
@@ -3078,16 +3078,34 @@ end
     @test refusal(cfg) === nothing
 
     # A daily window that rounds to 0 s (it is counted in whole seconds:
-    # half a second is 1.389e-4 h) is refused where the daily generator
-    # applies it.
+    # half a second is 1.389e-4 h) is taken, with a warning under the daily
+    # generator: the window has no length on a date where neither the
+    # seasonal extension nor an exception gives it one.
+    zero_session = "telemetry.session_duration_hours rounds to 0 s"
     cfg = valid_test_cfg()
     cfg["telemetry"]["session_duration_hours"] = 1.0e-4
-    err = refusal(cfg)
-    @test err isa ArgumentError
-    @test startswith(err.msg, "[CONFIG] telemetry.session_duration_hours rounds to 0 s")
+    @test refusal(cfg) === nothing
+    @test any(contains(zero_session), config_warnings(cfg))
+    @test TelemetryCore.visibility_model(cfg).session_duration == Second(0)
+    # With an extension of 1 h the window of the peak day is that hour,
+    # centred on the session start at 08:00.
+    extended = deepcopy(cfg)
+    extended["contacts"] = Dict{String,Any}(
+        "seasonal_extension_hours" => 1.0,
+        "season_peak_day_of_year" => 1.0,
+    )
+    @test refusal(extended) === nothing
+    window = TelemetryCore.nominal_window(
+        TelemetryCore.visibility_model(extended),
+        Date(2035, 1, 1),
+    )
+    @test (window.start, window.stop) ==
+          (DateTime(2035, 1, 1, 7, 30), DateTime(2035, 1, 1, 8, 30))
     cfg["telemetry"]["session_duration_hours"] = 1.4e-4
     @test refusal(cfg) === nothing
+    @test !any(contains(zero_session), config_warnings(cfg))
     @test TelemetryCore.visibility_model(cfg).session_duration == Second(1)
+    # An explicit pass list replaces the daily window: no warning.
     cfg["telemetry"]["session_duration_hours"] = 1.0e-4
     cfg["contacts"] = Dict{String,Any}(
         "passes" => Any[Dict{String,Any}(
@@ -3096,6 +3114,7 @@ end
         ),],
     )
     @test refusal(cfg) === nothing
+    @test !any(contains(zero_session), config_warnings(cfg))
 
     # The marker bound between 2^53 and 2^63 rows: at 1e8 Hz a marker three
     # years after the origin lies 9.47e15 rows from it, one of two years

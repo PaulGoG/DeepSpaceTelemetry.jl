@@ -2404,12 +2404,20 @@ end
     # lies 9.5e18 rows after the origin, beyond 2^63 = 9.22e18; at 1.0e6 Hz
     # 8.64e18 rows.
     scenario = joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
-    function gapped(sample_rate; start_day = 2.0e-5, affects = "generation")
+    # `further` holds (start_day, duration_hours) pairs of further gaps in
+    # generation, appended after the first event.
+    function gapped(
+        sample_rate;
+        start_day = 2.0e-5,
+        affects = "generation",
+        downtime_days = 0.0,
+        further = (),
+    )
         cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
         cfg["post_processing"] =
             Dict{String,Any}("session_figures" => false, "state_raster" => false)
         cfg["simulation"]["mission_days"] = 4.0e-5
-        cfg["simulation"]["initial_downtime_days"] = 0.0
+        cfg["simulation"]["initial_downtime_days"] = downtime_days
         merge!(
             cfg["physics"],
             Dict{String,Any}(
@@ -2426,6 +2434,17 @@ end
                 "duration_hours" => 2.4e9,
             )],
         )
+        for (day, hours) in further
+            push!(
+                cfg["disruption"]["events"],
+                Dict{String,Any}(
+                    "type" => "antenna_repointing",
+                    "affects" => "generation",
+                    "start_day" => day,
+                    "duration_hours" => hours,
+                ),
+            )
+        end
         return cfg
     end
     refusal(cfg) =
@@ -2439,15 +2458,37 @@ end
     @test err isa ArgumentError
     @test startswith(
         err.msg,
-        "[CONFIG] disruption.events[1]: the gap in generation ends 9.504000000003e18 payload rows after the payload origin at physics.sample_rate = 1.1e6 Hz.",
+        "[CONFIG] disruption.events[1]: the end of the gap in generation, taken one segment later as the emitter rounds it up to the segment grid, lies 9.504000000003e18 payload rows after the payload origin at physics.sample_rate = 1.1e6 Hz.",
     )
     # 2^63 rows over 8.64e15 ms are 1.0675e6 Hz.
     @test refusal(gapped(1.07e6)) isa ArgumentError
     @test refusal(gapped(1.06e6)) === nothing
-    # An event that starts after the mission never opens its gap, and the
-    # blackout of a link event is no gap in generation.
+    # An event that starts a day after the mission is out of reach of the
+    # content clock, and the blackout of a link event is no gap in generation.
     @test refusal(gapped(1.1e6; start_day = 1.0)) === nothing
     @test refusal(gapped(1.1e6; affects = "link")) === nothing
+
+    # The mission ends 3.456 s after the epoch, so a gap is in reach up to
+    # 4.456 s (day 5.157e-5): from 3.888 s (day 4.5e-5) it is refused, from
+    # 5.184 s (day 6.0e-5) out of reach and accepted.
+    @test refusal(gapped(1.1e6; start_day = 4.5e-5)) isa ArgumentError
+    @test refusal(gapped(1.1e6; start_day = 6.0e-5)) === nothing
+
+    # A second gap from the end of the mission (3.456 s) over 2.5e9 h
+    # (9.0e15 ms) is in reach; with the segment its end lies 9.54e18 rows
+    # after the origin at 1.06e6 Hz, beyond 2^63, while the first stays below.
+    err = refusal(gapped(1.06e6; further = ((4.0e-5, 2.5e9),)))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+
+    # 1.0e8 days of downtime put the origin 8.64e15 ms before the epoch; the
+    # end of the gap and the segment lie 1.728e16 ms + 2728 ms after it, and
+    # 2^63 rows are reached at 5.3376e5 Hz.
+    @test refusal(gapped(5.39e5; downtime_days = 1.0e8)) isa ArgumentError
+    @test refusal(gapped(5.28e5; downtime_days = 1.0e8)) === nothing
 
     # At 1.0e6 Hz the run completes, and the hole feed and the gap table hold
     # the gap: from row 2 000 001 (2 s after the origin) to the row before
@@ -2475,6 +2516,40 @@ end
             @test abs(row.RowLast - 8_640_000_000_002_000_000) <= 1024
             @test row.ContentStart == origin + Second(2)
             @test row.ContentEnd == origin + Millisecond(8_640_000_000_002_000)
+        end
+    end
+
+    # At 1.0e3 Hz the chain opens both gaps: the first from 2 s to
+    # 8 640 000 000 002 s on the segment grid, rows 2 001 to
+    # 8 640 000 000 002 000; the second, which starts before that resumption
+    # and ends after it, from there to 9 000 000 000 004 s, rows
+    # 8 640 000 000 002 001 to 9 000 000 000 004 000.
+    mktempdir() do root
+        run_id = "TEST_RUN_gap_chain_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                gapped(1.0e3; further = ((4.0e-5, 2.5e9),));
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        assert_clean_run(run_dir)
+        origin = DateTime(2035, 1, 1, 6)
+        for name in (joinpath("masks", "gaps.csv"), "holes.csv")
+            table = TelemetryCore.read_table(joinpath(run_dir, name))
+            rows = sort(table[table.Cause .== "scheduled", :], :RowFirst)
+            @test nrow(rows) == 2
+            @test rows.RowFirst == [2_001, 8_640_000_000_002_001]
+            @test rows.RowLast == [8_640_000_000_002_000, 9_000_000_000_004_000]
+            @test rows.ContentStart ==
+                  [origin + Millisecond(2_000), origin + Millisecond(8_640_000_000_002_000)]
+            @test rows.ContentEnd == [
+                origin + Millisecond(8_640_000_000_002_000),
+                origin + Millisecond(9_000_000_000_004_000),
+            ]
         end
     end
 end
@@ -2507,6 +2582,36 @@ end
             devnull;
             figures = false,
             payload = advanced,
+        )
+        # The plan samples at 4 Hz in segments of 60 s: an instrument at its
+        # origin at 8 Hz, and one in segments of 120 s, are refused as well.
+        faster = VirtualInstrument.InstrumentState(
+            plan.payload_origin,
+            8.0,
+            60.0,
+            "synthetic",
+            "",
+        )
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = faster,
+        )
+        longer = VirtualInstrument.InstrumentState(
+            plan.payload_origin,
+            4.0,
+            120.0,
+            "synthetic",
+            "",
+        )
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = longer,
         )
         @test isempty(readdir(run_dir))
     end

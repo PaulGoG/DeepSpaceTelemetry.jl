@@ -167,6 +167,41 @@ end
         allocated(1.0e5)
         @test allocated(1.0e5) <= 2 * allocated(0.3)
     end
+    # A record without a live batch has no alert: the table is empty at any
+    # look-back.
+    mktempdir() do dir
+        t0 = DateTime(2035, 1, 1, 6)
+        D = Minute(3)
+        open(joinpath(dir, "config_snapshot.toml"), "w") do io
+            write(
+                io,
+                """
+                [simulation]
+                speed_up = 60.0
+                start_sim_time = "2035-01-01T06:00:00"
+                mission_wall_seconds = 60.0
+                [physics]
+                data_source = "synthetic"
+                sample_rate = 4.0
+                segment_duration_sec = 60.0
+                batch_size = 3
+                """,
+            )
+        end
+        for (k, name) in enumerate(("ARCH_batch_1", "ARCH_batch_2", "ARCH_batch_3"))
+            epoch = t0 + (k - 1) * D
+            bdir = mkpath(joinpath(dir, "ground", name))
+            write(
+                joinpath(bdir, "metadata.json"),
+                """{"batch_id":$(TelemetryCore.batch_id(name)),"segment_count":3,"created_at":"$(epoch + D)","content_epoch":"$epoch"}""",
+            )
+            TelemetryCore.log_tx_event(dir, epoch + D, name, "gen")
+            TelemetryCore.log_rx_event(dir, epoch + D + Minute(1), name, "ingested", 0)
+        end
+        @test length(Metrology.delivery_schedule(dir)) == 3
+        @test isempty(Metrology.alert_latency_table(dir; lookback_hours = 0.25))
+        @test isempty(Metrology.alert_latency_table(dir; lookback_hours = 1.0e5))
+    end
 end
 
 @testset "Kaplan–Meier quantiles" begin
