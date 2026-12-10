@@ -2081,3 +2081,98 @@ end
         @test !occursin("mission days", message)
     end
 end
+
+@testset "Command-line form of complete_run" begin
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_command_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        sentinel(name) = joinpath(run_dir, name)
+        state() = filter(
+            name -> isfile(sentinel(name)),
+            ["RUN_ABORTED", "RUN_ACTIVE", "RUN_COMPLETE", "RUN_POSTPROCESSING"],
+        )
+        # The sentinels of a supervisor killed during post-processing, RUN_ACTIVE
+        # without an owner record.
+        function strand!()
+            foreach(
+                name -> rm(sentinel(name); force = true),
+                ("RUN_COMPLETE", "RUN_ABORTED"),
+            )
+            write(sentinel("RUN_ACTIVE"), "")
+            write(sentinel("RUN_POSTPROCESSING"), "")
+            return nothing
+        end
+        # Status, standard output and standard error of one call.
+        function command(args; stream = devnull, kwargs...)
+            out, err = IOBuffer(), IOBuffer()
+            status = with_logger(NullLogger()) do
+                Supervisor.complete_run_command(
+                    args;
+                    out = out,
+                    err = err,
+                    orig_stdout = stream,
+                    data_root = root,
+                    kwargs...,
+                )
+            end
+            return status, String(take!(out)), String(take!(err))
+        end
+        usage = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
+
+        @test Supervisor.COMPLETE_RUN_USAGE == usage
+
+        # Wrong calls end with status 1 and the usage line, before anything is read.
+        @test command(String[]) == (1, "", usage * "\n")
+        @test command(["A", "B"]) == (1, "", usage * "\n")
+        @test command(["--force"]) == (1, "", usage * "\n")
+        @test command(["NO_SUCH_RUN", "--frce"]) ==
+              (1, "", "Unknown option: --frce\n" * usage * "\n")
+        @test command(["NO_SUCH_RUN", "--frce", "--quiet"]) ==
+              (1, "", "Unknown option: --frce, --quiet\n" * usage * "\n")
+
+        # A directory written to a moment ago is refused without --force.
+        strand!()
+        @test_throws "was written to" command([run_id])
+        @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+
+        @test command([run_id, "--force"]) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_COMPLETE"]
+
+        # The directory is settled.
+        @test_throws "is not stranded" command([run_id, "--force"])
+
+        # The keyword arguments reach complete_run.
+        strand!()
+        @test command([run_id]; idle_sec = 0.0) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_COMPLETE"]
+
+        # Status 2: another process takes the directory while the settlement
+        # post-processes.
+        strand!()
+        taken = sprint(
+            io -> TOML.print(
+                io,
+                Dict{String,Any}("host" => gethostname(), "pid" => getpid() + 1),
+            ),
+        )
+        stream = TakingStream(sentinel("RUN_ACTIVE"), taken, false)
+        @test command([run_id, "--force"]; stream = stream) ==
+              (2, "", "Run not settled, another process holds the directory: $run_dir\n")
+        @test stream.taken
+        @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+        @test read(sentinel("RUN_ACTIVE"), String) == taken
+    end
+end

@@ -1538,6 +1538,54 @@ function complete_run(
     return run_dir
 end
 
+"""
+    COMPLETE_RUN_USAGE
+
+The usage line of `scripts/postprocessing/complete_run.jl`, which
+[`complete_run_command`](@ref) prints for a wrong call.
+"""
+const COMPLETE_RUN_USAGE = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
+
+"""
+    complete_run_command(args; out = stdout, err = stderr, kwargs...) -> Int
+
+The command-line form of [`complete_run`](@ref), as
+`scripts/postprocessing/complete_run.jl` calls it with `ARGS`: one run ID and
+the optional `--force`, which skips the tests for a living owner and for
+recent writes under the run directory. Returns the exit status of the
+script: 0 when a terminal sentinel stands in the run directory on return,
+with the directory named on `out`; 2 when none does, the settlement having
+left the directory to another process that took it meanwhile, with that said
+on `err`; 1, with the usage line on `err`, for a call without exactly one run
+ID or with an option it does not know, before anything is read. A settlement
+that is refused or fails throws the error of `complete_run`, which ends the
+script with status 1 as well. The keyword arguments `idle_sec`,
+`orig_stdout` and `data_root` are passed on to `complete_run`.
+"""
+function complete_run_command(
+    args::AbstractVector{<:AbstractString};
+    out::IO = stdout,
+    err::IO = stderr,
+    kwargs...,
+)
+    positional = filter(a -> !startswith(a, "--"), args)
+    unknown = filter(a -> startswith(a, "--") && a != "--force", args)
+    if length(positional) != 1 || !isempty(unknown)
+        isempty(unknown) || println(err, "Unknown option: ", join(unknown, ", "))
+        println(err, COMPLETE_RUN_USAGE)
+        return 1
+    end
+    run_dir = complete_run(only(positional); force = "--force" in args, kwargs...)
+    standing =
+        filter(name -> isfile(joinpath(run_dir, name)), ("RUN_COMPLETE", "RUN_ABORTED"))
+    if isempty(standing)
+        println(err, "Run not settled, another process holds the directory: ", run_dir)
+        return 2
+    end
+    println(out, "Run settled: ", run_dir)
+    return 0
+end
+
 # --- Mission ---
 
 """

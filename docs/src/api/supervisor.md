@@ -36,6 +36,8 @@ DeepSpaceTelemetry.Supervisor.mission_ended
 DeepSpaceTelemetry.Supervisor.MISSION_END_TOLERANCE
 DeepSpaceTelemetry.Supervisor.MISSION_END_TOLERANCE_FLOOR_MS
 DeepSpaceTelemetry.Supervisor.complete_run
+DeepSpaceTelemetry.Supervisor.COMPLETE_RUN_USAGE
+DeepSpaceTelemetry.Supervisor.complete_run_command
 DeepSpaceTelemetry.Supervisor.contact_summary
 DeepSpaceTelemetry.Supervisor.print_banner
 DeepSpaceTelemetry.Supervisor.execute_mission!
