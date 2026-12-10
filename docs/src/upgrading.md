@@ -35,10 +35,11 @@ the range of `Float32` is refused with its file, column and row.
 | an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
 | a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
 | a contact pass, a schedule row, a low-latency period or a triggered period of half a millisecond or less is a window of no length | refused by its key |
-| an instant outside the years 0000 to 9999 is written to a table by the last four digits of its year: a `[[labels]]` span that ends in the year 287 233 (row 3.6·10¹³ at 4 Hz) gets the year 7233 in `label_spans.csv`; from row 9.2·10¹⁵ on the instant itself wraps | the table writer refuses such an instant; the validation refuses a run whose record leaves the years 0000 to 9999, and a `[[labels]]` row whose instant does; repeat |
+| an instant outside the years 0000 to 9999 is written to a table by the last four digits of its year: the end of a generation gap of 7·10⁷ h, in the year 10 020, as `0020-07-25T10:00:00.0` in `events_tx.csv`; a `[[labels]]` span that ends in the year 287 233 (row 3.6·10¹³ at 4 Hz) with the year 7233 in `label_spans.csv` | written with its whole year, and a sign before the year 0000 (`10020-07-25T10:00:00.0`); `TelemetryCore.read_table` reads it back; repeat where a consumer reads that instant |
+| from row 9.2·10¹⁵ on the instant of a `[[labels]]` row wraps | refused where the row lies 2⁵³ ms or more after the payload origin |
 | the row of a marker 2⁶³ payload rows from the payload origin ends in an `InexactError` | refused from 2⁵³ rows on |
-| at sample rates from about 3.4·10⁵ Hz the label-span table of a run with an event, a pass or a low-latency period that ends near 2⁵³ ms ends in an `InexactError` | the instants are clipped to the mission record first; the rows are the same |
-| an instant given as a string may lie in any year; near the end of the range of `DateTime` the mission ends before it starts, and a year of nine digits can come back as one of four | refused outside the years 0000 to 9999, the year judged as written |
+| from a sample rate of 10⁶ Hz on, the label-span table of a run with a pass or a low-latency period that ends near 2⁵³ ms ends in an `InexactError` (an event whose onset, blackout and recovery each lie near that bound, from 3.4·10⁵ Hz) | the instants are clipped to the mission record first; the rows are the same |
+| an instant given as a string may lie in any year; near the end of the range of `DateTime` the mission ends before it starts, and a year of nine digits can come back as one of four | refused outside the years 0000 to 9999, and where the year is written with more than four digits |
 | `packet_loss.max_retries` near the end of the integer range, or a run of about 1.5·10⁹ batches or more, passes a storage budget on a product that wrapped | estimated, and refused over the budget |
 | an external series in UTF-16 or UTF-32 passes the validation under the default column list and stops the run before its start with "Symbol name may not contain \0" | refused by the validation as not UTF-8 text |
 | a finite value of an external series that rounds to an infinite `Float32` (beyond 3.4028235·10³⁸ in magnitude) enters the payload as an infinite sample | refused with its column and data row; repeat |
@@ -48,8 +49,9 @@ the range of `Float32` is refused with its file, column and row.
 
 A run made from an external series with a finite value beyond the range of
 `Float32` holds infinite samples at those rows and should be repeated from a
-corrected series. So should a run whose `label_spans.csv` holds a span that
-ends after the year 9999.
+corrected series. A run whose `events_tx.csv` or `label_spans.csv` holds an
+instant after the year 9999 holds a wrong year there, and should be repeated
+where a consumer reads that instant.
 
 The bounds on durations, counts, integers and the years of an instant are
 enforced by the functions that read a configuration, and the snapshot of a
@@ -61,11 +63,12 @@ error by whatever needs that value. For a pass of half a millisecond or less
 the delivery table fails as one stage of the post-processing, with the error
 in `supervisor.log`; `complete_run` still settles the directory, and the run
 adapter opens it. Such a directory is post-processed with the release that
-wrote it. The bounds on the rows of a batch, on label and marker rows and on
-the record of a run belong to the validation of a live configuration and are
-not applied to a snapshot; a label span of a snapshot that ends after the
-year 9999 is met by the table writer, which refuses to write it. No shipped
-scenario holds any of these values.
+wrote it. The bounds on the rows of a batch and on label and marker rows
+belong to the validation of a live configuration and are not applied to a
+snapshot: a label span of a snapshot is written as it is computed, with its
+whole year where it ends after the year 9999, and the table ends in an
+`InexactError` where the instant of a row leaves the range of the clock
+(from row 3.7·10¹⁶ at 4 Hz). No shipped scenario holds any of these values.
 
 ## From 3.6.0 to 3.6.1
 

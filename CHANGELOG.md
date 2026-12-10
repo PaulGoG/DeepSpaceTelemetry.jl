@@ -15,8 +15,8 @@ counts, integers and the years of an instant are enforced by the functions
 that read a configuration, which also read the snapshot of a finished run: a
 run directory whose snapshot holds such a value is read with the same error
 by the stage that needs it (upgrade notes). The bounds on the rows of a
-batch, on label and marker rows and on the record of a run are those of the
-validation of a live configuration.
+batch and on label and marker rows are those of the validation of a live
+configuration.
 
 ### Fixed
 - A configuration value that becomes an instant or a period of the mission
@@ -47,32 +47,34 @@ validation of a live configuration.
 - A batch of 2⁶³ payload rows or more (`physics.batch_size` times the
   samples of a segment) is refused by the validation: the row count of a
   batch, an integer product, wrapped.
-- An instant outside the years 0000 to 9999 is no longer written to a table
-  of a run. The tables hold a year of four digits, and the format wrote the
-  last four digits of any other year, without its sign: a `[[labels]]` span
-  ending at row 3.6·10¹³ of a payload at 4 Hz, in the year 287 233, was
-  written to `label_spans.csv` with its end in the year 7233, without a
-  message. The table writer now refuses such an instant, and the validation
-  refuses a run whose record, from the payload origin to the end of the
-  mission, leaves those years, and a `[[labels]]` row whose instant does.
+- An instant outside the years 0000 to 9999 is written to the tables of a
+  run with its whole year, and with a sign before the year 0000
+  (`10020-07-25T10:00:00.0`). The format wrote the last four digits of such
+  a year, without its sign: the end of a generation gap of 7·10⁷ h, which
+  the emitter logs ahead of the clock in the year 10 020, was written to
+  `events_tx.csv` as the year 0020, and a `[[labels]]` span ending in the
+  year 287 233 (row 3.6·10¹³ at 4 Hz) to `label_spans.csv` as the year
+  7233. `TelemetryCore.read_table` reads the whole year back.
 - The instant of a payload row is computed in floating point. As an
   integer, a thousand times the row wrapped from 9.2·10¹⁵ rows on: row 10¹⁶
   at 4 Hz gave an instant 67 million years before the origin. Rows below
-  2⁵³ give the same instants as before. A marker 2⁵³ payload rows or more
-  from the payload origin is refused; its row ended in an `InexactError`
-  from 2⁶³.
+  2⁵³ give the same instants as before. A `[[labels]]` row is refused where
+  its instant lies 2⁵³ ms or more after the payload origin, and a marker
+  where it lies 2⁵³ payload rows or more from it; the row of a marker ended
+  in an `InexactError` from 2⁶³.
 - The label-span table clips the instants of an event, a pass or a
   low-latency period to the mission record before it converts them to
-  payload rows. At sample rates from about 3.4·10⁵ Hz a window that ends
-  near the bound of a duration put its row beyond 2⁶³, and the table ended
-  in an `InexactError`: a low-latency period of 2.4·10⁹ h at 1.1·10⁶ Hz,
-  for one. The rows written are unchanged.
+  payload rows. From a sample rate of 10⁶ Hz on, a window that ends near
+  the bound of a duration put its row beyond 2⁶³ (an event whose onset,
+  blackout and recovery each lie near that bound, from 3.4·10⁵ Hz), and the
+  table ended in an `InexactError`: a low-latency period of 2.4·10⁹ h at
+  1.1·10⁶ Hz, for one. The rows written are unchanged.
 - An instant of the configuration (`simulation.start_sim_time`, the time of
   a marker, the start of a pass or of a low-latency period) outside the
-  years 0000 to 9999 is refused. A string could hold any year: with an
-  epoch near the end of the range of `DateTime` the end of the mission
-  preceded its start, and a year of nine digits could come back as one of
-  four. The year of a string is judged as it is written.
+  years 0000 to 9999 is refused, and so is one whose year is written with
+  more than four digits. A string could hold any year: with an epoch near
+  the end of the range of `DateTime` the end of the mission preceded its
+  start, and a year of nine digits could come back as one of four.
 - The storage estimate takes two products in floating point that it took
   as integers. With `packet_loss.max_retries = 4611686018427387904` the
   product with the batch count wrapped: the event logs of a run of 60
@@ -92,9 +94,9 @@ validation of a live configuration.
   with NUL characters in it, passed the validation under the default column
   list, and the run stopped before its start with
   "Symbol name may not contain \0". The encoding is judged by the header
-  row and the head of the second row as the parser reads them, so a
-  compressed series, and one with a NUL character in a cell of text, are
-  read as before.
+  row and the first cell of the second row as the parser reads them. A
+  compressed series is read as before, and so is one with a NUL character
+  in a cell of text, unless that cell is the first of its first data row.
 - A finite value of an external series that rounds to an infinite `Float32`
   (the largest is 3.4028235·10³⁸) is refused with its column and its data
   row. It entered the payload as an infinite sample. `NaN` and infinite
