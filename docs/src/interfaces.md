@@ -171,11 +171,12 @@ Instants in the CSV tables (`DeclaredAt`, `SimTime`, `WallTime`,
 `GenSimTime`, `ContentEpoch`, `ContentStart`, `ContentEnd`, `AvailableAt`,
 `Marker`) are written as `yyyy-mm-ddTHH:MM:SS.s`, the seconds with one to
 three decimals (`2035-01-04T12:00:36.0`, `2026-09-24T02:01:17.051`). An
-instant outside the years 0000 to 9999, which a run can log for the end of a
-gap or of a label span far beyond its mission, is written with its whole
-year, and with a sign before the year 0000 (`10020-07-25T10:00:00.0`,
-`-0005-01-01T00:00:00.0`); up to 3.6.1 it was written by the last four
-digits of its year. The
+instant outside the years 0000 to 9999, which a run holds when its record
+leaves those years or logs for the end of a gap or of a label span far
+beyond its mission, is written with its whole year, and with a sign before
+the year 0000 (`10020-07-25T10:00:00.0`, `-0005-01-01T00:00:00.0`), the
+year as `string(::DateTime)` prints it; up to 3.6.1 it was written by the
+last four digits of its year. The
 package fixes that form on write and the column types on read
 (`TelemetryCore.write_table`, `TelemetryCore.read_table`), independent of
 the defaults of the CSV library in use. Instants in `metadata.json` and in

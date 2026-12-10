@@ -56,27 +56,33 @@ configuration.
   year 287 233 (row 3.6·10¹³ at 4 Hz) to `label_spans.csv` as the year
   7233. The gap table is rebuilt from that log: it read the end of the gap
   back as the year 20, before its start, and `masks/gaps.csv` of such a run
-  held no row for the gap. `TelemetryCore.read_table` reads the whole year
-  back, and the run adapter takes such an instant in an unterminated last
-  row for complete.
+  held no row for the gap. A run whose own record leaves those years, which
+  the validation accepts, wrote every table that way: a mission from
+  9999-12-31 continued in the year 0000, and `Supervisor.mission_ended` no
+  longer held for it. `TelemetryCore.read_table` reads the whole year back,
+  and the run adapter takes such an instant in an unterminated last row for
+  complete. A consumer that parses a year of four digits meets the new form
+  in such runs only.
 - The instant of a payload row is computed in floating point. As an
   integer, a thousand times the row wrapped from 9.2·10¹⁵ rows on: row 10¹⁶
   at 4 Hz gave an instant 67 million years before the origin. Rows below
   2⁵³ give the same instants as before. A `[[labels]]` row is refused where
-  its instant lies 2⁵³ ms or more after the payload origin, and a marker
-  where it lies 2⁵³ payload rows or more from it; the row of a marker ended
-  in an `InexactError` from 2⁶³.
+  the instant of the row after it, the end of its span, lies 2⁵³ ms or more
+  after the payload origin, and a marker where it lies 2⁵³ payload rows or
+  more from it; the row of a marker ended in an `InexactError` from 2⁶³.
 - The label-span table clips the instants of an event, a pass or a
   low-latency period to the mission record before it converts them to
-  payload rows. From a sample rate of 10⁶ Hz on, a window that ends near
-  the bound of a duration put its row beyond 2⁶³ (an event whose onset,
-  blackout and recovery each lie near that bound, from 3.4·10⁵ Hz), and the
-  table ended in an `InexactError`: a low-latency period of 2.4·10⁹ h at
+  payload rows. At sample rates of about 10⁶ Hz and more, a window that
+  ends near the bound of a duration put its row beyond 2⁶³ (at lower rates
+  after a long initial downtime, or for an event whose onset, blackout and
+  recovery each lie near that bound: from about 3·10⁵ Hz), and the table
+  ended in an `InexactError`: a low-latency period of 2.4·10⁹ h at
   1.1·10⁶ Hz, for one. The rows written are unchanged.
 - An instant of the configuration (`simulation.start_sim_time`, the time of
   a marker, the start of a pass or of a low-latency period) outside the
-  years 0000 to 9999 is refused, and so is one whose year is written with
-  more than four digits. A string could hold any year: with an epoch near
+  years 0000 to 9999 is refused, and so is one whose year is written with a
+  sign or with more than four digits. A string could hold any year: with an
+  epoch near
   the end of the range of `DateTime` the end of the mission preceded its
   start, and a year of nine digits could come back as one of four.
 - The storage estimate takes two products in floating point that it took

@@ -43,8 +43,9 @@ periods and events, the round-trip light time, the spans of the
 post-processing) is below 2⁵³ ms: 2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s. A
 contact pass or a low-latency period lasts at least 1 ms after rounding to
 the millisecond. An instant of the configuration lies within the years
-0000 to 9999, its year written with four digits at most; a `[[labels]]` row
-lies less than 2⁵³ ms after the payload origin, and a marker fewer than 2⁵³
+0000 to 9999, its year written without a sign and with four digits at most;
+the end of a `[[labels]]` span, the instant of the row after its last, lies
+less than 2⁵³ ms after the payload origin, and a marker fewer than 2⁵³
 payload rows from it. An integer key holds an integer
 of 64 bits, the recorder fewer than 2⁵³ batches, a log up to its rotation
 fewer than 2⁵³ bytes, and a batch fewer than 2⁶³ payload rows. A value
