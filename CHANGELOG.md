@@ -54,8 +54,11 @@ configuration.
   the emitter logs ahead of the clock in the year 10 020, was written to
   `events_tx.csv` as the year 0020, and a `[[labels]]` span ending in the
   year 287 233 (row 3.6·10¹³ at 4 Hz) to `label_spans.csv` as the year
-  7233. `TelemetryCore.read_table` reads the whole year back, and the run
-  adapter takes such an instant in an unterminated last row for complete.
+  7233. The gap table is rebuilt from that log: it read the end of the gap
+  back as the year 20, before its start, and `masks/gaps.csv` of such a run
+  held no row for the gap. `TelemetryCore.read_table` reads the whole year
+  back, and the run adapter takes such an instant in an unterminated last
+  row for complete.
 - The instant of a payload row is computed in floating point. As an
   integer, a thousand times the row wrapped from 9.2·10¹⁵ rows on: row 10¹⁶
   at 4 Hz gave an instant 67 million years before the origin. Rows below

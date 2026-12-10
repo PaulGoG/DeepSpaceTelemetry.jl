@@ -35,7 +35,7 @@ the range of `Float32` is refused with its file, column and row.
 | an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
 | a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
 | a contact pass, a schedule row, a low-latency period or a triggered period of half a millisecond or less is a window of no length | refused by its key |
-| an instant outside the years 0000 to 9999 is written to a table by the last four digits of its year: the end of a generation gap of 7·10⁷ h, in the year 10 020, as `0020-07-25T10:00:00.0` in `events_tx.csv`; a `[[labels]]` span that ends in the year 287 233 (row 3.6·10¹³ at 4 Hz) with the year 7233 in `label_spans.csv` | written with its whole year, and a sign before the year 0000 (`10020-07-25T10:00:00.0`); `TelemetryCore.read_table` reads it back; repeat where a consumer reads that instant |
+| an instant outside the years 0000 to 9999 is written to a table by the last four digits of its year: the end of a generation gap of 7·10⁷ h, in the year 10 020, as `0020-07-25T10:00:00.0` in `events_tx.csv`, from which `masks/gaps.csv` is rebuilt without a row for the gap; a `[[labels]]` span that ends in the year 287 233 (row 3.6·10¹³ at 4 Hz) with the year 7233 in `label_spans.csv` | written with its whole year, and a sign before the year 0000 (`10020-07-25T10:00:00.0`); `TelemetryCore.read_table` reads it back; repeat where a consumer reads that instant |
 | from row 9.2·10¹⁵ on the instant of a `[[labels]]` row wraps | refused where the row lies 2⁵³ ms or more after the payload origin |
 | the row of a marker 2⁶³ payload rows from the payload origin ends in an `InexactError` | refused from 2⁵³ rows on |
 | from a sample rate of 10⁶ Hz on, the label-span table of a run with a pass or a low-latency period that ends near 2⁵³ ms ends in an `InexactError` (an event whose onset, blackout and recovery each lie near that bound, from 3.4·10⁵ Hz) | the instants are clipped to the mission record first; the rows are the same |
@@ -50,8 +50,9 @@ the range of `Float32` is refused with its file, column and row.
 A run made from an external series with a finite value beyond the range of
 `Float32` holds infinite samples at those rows and should be repeated from a
 corrected series. A run whose `events_tx.csv` or `label_spans.csv` holds an
-instant after the year 9999 holds a wrong year there, and should be repeated
-where a consumer reads that instant.
+instant after the year 9999 holds a wrong year there; where that instant is
+the end of a generation gap, `masks/gaps.csv` lacks the gap. Such a run
+should be repeated.
 
 The bounds on durations, counts, integers and the years of an instant are
 enforced by the functions that read a configuration, and the snapshot of a
