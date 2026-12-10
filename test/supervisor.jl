@@ -1202,6 +1202,8 @@ end
             @test state() == [other]
             added = String(read(log_path)[(before+1):end])
             @test occursin("the settlement has withdrawn its own", added)
+            @test occursin("Another process left the other terminal sentinel", added)
+            @test !occursin("The supervisor of this run ended", added)
             @test !occursin("ettled as", added)
         end
         # Events inside the judgment of a settlement, placed by an idle time
@@ -2142,6 +2144,12 @@ end
               (1, "", "Unknown option: --frce\n" * usage * "\n")
         @test command(["NO_SUCH_RUN", "--frce", "--quiet"]) ==
               (1, "", "Unknown option: --frce, --quiet\n" * usage * "\n")
+        # A force keyword is no argument of the function: --force alone decides.
+        @test_throws MethodError Supervisor.complete_run_command(
+            [run_id];
+            force = true,
+            data_root = root,
+        )
 
         # A directory written to a moment ago is refused without --force.
         strand!()
@@ -2159,6 +2167,15 @@ end
         @test command([run_id]; idle_sec = 0.0) == (0, "Run settled: $run_dir\n", "")
         @test state() == ["RUN_COMPLETE"]
 
+        # A settlement that ends as RUN_ABORTED is also status 0: a heartbeat
+        # file left in the directory means the driver was killed inside the
+        # mission phase.
+        strand!()
+        touch(sentinel("emitter_alive"))
+        @test command([run_id, "--force"]) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_ABORTED"]
+        @test !isfile(sentinel("emitter_alive"))
+
         # Status 2: another process takes the directory while the settlement
         # post-processes.
         strand!()
@@ -2174,5 +2191,56 @@ end
         @test stream.taken
         @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
         @test read(sentinel("RUN_ACTIVE"), String) == taken
+    end
+end
+
+@testset "A series the reader refuses stops the run before its directory" begin
+    # The series is read before the run directory is made: a refusal leaves
+    # the data root empty.
+    for (label, text, fragment) in (
+        ("beyond", "Amplitude\n1.0\n1e39\n", "beyond the range of Float32"),
+        ("text", "Amplitude\n1.0\nabc\n", "must be numeric"),
+    )
+        mktempdir() do root
+            mktempdir() do dir
+                series = joinpath(dir, "series.csv")
+                write(series, text)
+                scenario = joinpath(
+                    TelemetryCore.PROJECT_ROOT[],
+                    "scenarios",
+                    "deterministic_1d.toml",
+                )
+                cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+                cfg["post_processing"] =
+                    Dict{String,Any}("session_figures" => false, "state_raster" => false)
+                merge!(
+                    cfg["physics"],
+                    Dict{String,Any}(
+                        "data_source" => "external",
+                        "external_data_path" => series,
+                    ),
+                )
+                run_id = "TEST_RUN_refused_$(label)_pid$(getpid())"
+                err = try
+                    with_logger(NullLogger()) do
+                        Supervisor.run_mission(
+                            cfg;
+                            run_id = run_id,
+                            orig_stdout = devnull,
+                            figures = false,
+                            data_root = root,
+                        )
+                    end
+                    nothing
+                catch e
+                    e
+                end
+                @test err isa ArgumentError
+                @test startswith(err.msg, "[CONFIG] External data column")
+                @test occursin(fragment, err.msg)
+                @test !isdir(TelemetryCore.run_directory(run_id, root))
+                @test isempty(readdir(root))
+            end
+        end
     end
 end

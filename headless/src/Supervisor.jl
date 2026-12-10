@@ -1547,7 +1547,9 @@ The usage line of `scripts/postprocessing/complete_run.jl`, which
 const COMPLETE_RUN_USAGE = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
 
 """
-    complete_run_command(args; out = stdout, err = stderr, kwargs...) -> Int
+    complete_run_command(args; out = stdout, err = stderr,
+                         idle_sec = STRANDED_IDLE_SEC, orig_stdout = stdout,
+                         data_root = TelemetryCore.DATA_ROOT[]) -> Int
 
 The command-line form of [`complete_run`](@ref), as
 `scripts/postprocessing/complete_run.jl` calls it with `ARGS`: one run ID and
@@ -1559,14 +1561,17 @@ left the directory to another process that took it meanwhile, with that said
 on `err`; 1, with the usage line on `err`, for a call without exactly one run
 ID or with an option it does not know, before anything is read. A settlement
 that is refused or fails throws the error of `complete_run`, which ends the
-script with status 1 as well. The keyword arguments `idle_sec`,
-`orig_stdout` and `data_root` are passed on to `complete_run`.
+script with status 1 as well. `idle_sec`, `orig_stdout` and `data_root` are
+passed on to `complete_run`; `force` comes from the arguments alone and is
+no keyword of this function.
 """
 function complete_run_command(
     args::AbstractVector{<:AbstractString};
     out::IO = stdout,
     err::IO = stderr,
-    kwargs...,
+    idle_sec::Real = STRANDED_IDLE_SEC,
+    orig_stdout::IO = stdout,
+    data_root::AbstractString = TelemetryCore.DATA_ROOT[],
 )
     positional = filter(a -> !startswith(a, "--"), args)
     unknown = filter(a -> startswith(a, "--") && a != "--force", args)
@@ -1575,7 +1580,13 @@ function complete_run_command(
         println(err, COMPLETE_RUN_USAGE)
         return 1
     end
-    run_dir = complete_run(only(positional); force = "--force" in args, kwargs...)
+    run_dir = complete_run(
+        only(positional);
+        force = "--force" in args,
+        idle_sec = idle_sec,
+        orig_stdout = orig_stdout,
+        data_root = data_root,
+    )
     standing =
         filter(name -> isfile(joinpath(run_dir, name)), ("RUN_COMPLETE", "RUN_ABORTED"))
     if isempty(standing)
@@ -1683,7 +1694,8 @@ function print_banner(io::IO, plan::MissionPlan, run_dir::String)
 end
 
 """
-    execute_mission!(plan, run_dir, orig_stdout; figures = true, owner = owner_record())
+    execute_mission!(plan, run_dir, orig_stdout; figures = true, owner = owner_record(),
+                     payload = build_instrument(plan.physics, plan.payload_origin, plan.markers))
 
 The mission proper inside an existing run directory: fresh component logs,
 the sequential pre-population of the onboard buffer, the mission phase on
@@ -1696,7 +1708,9 @@ persisted anchor, and the cooperative component tasks driven on this thread
 `receiver_alive`. Writes the supervisor's record into `RUN_POSTPROCESSING`
 at the end of the mission phase ([`reclaim_run!`](@ref)); the other
 lifecycle sentinels belong to [`run_mission`](@ref), its caller. `owner` is
-the record that caller wrote into `RUN_ACTIVE`.
+the record that caller wrote into `RUN_ACTIVE`, and `payload` the payload
+instrument it built before the directory existed, at the payload origin and
+not yet pre-populated.
 """
 function execute_mission!(
     plan::MissionPlan,
@@ -1704,6 +1718,11 @@ function execute_mission!(
     orig_stdout::IO;
     figures::Bool = true,
     owner::AbstractString = owner_record(),
+    payload::VirtualInstrument.InstrumentState = build_instrument(
+        plan.physics,
+        plan.payload_origin,
+        plan.markers,
+    ),
 )
     emitter_log = joinpath(run_dir, "emitter.log")
     receiver_log = joinpath(run_dir, "receiver.log")
@@ -1730,7 +1749,7 @@ function execute_mission!(
     )
     instrument, pending_segments = with_logger(emitter_logger) do
         Emitter.pre_populate(
-            build_instrument(physics, plan.payload_origin, plan.markers),
+            payload,
             plan.start_sim,
             run_dir;
             batch_size = physics.batch_size,
@@ -1812,7 +1831,9 @@ end
                 figures = true, data_root = TelemetryCore.DATA_ROOT[]) -> String
 
 The headless pipeline end to end: [`mission_plan`](@ref) (validation,
-storage gate, models, provenance), the run directory
+storage gate, models, provenance), the payload instrument
+([`build_instrument`](@ref): an external series is read here, and one the
+reader refuses stops the run before any directory exists), the run directory
 `<data_root>/runs/<run_id>` with its configuration snapshot, and
 [`execute_mission!`](@ref) under [`with_supervisor_log`](@ref). Returns the
 run directory. `figures = false` skips every figure stage and the
@@ -1843,6 +1864,10 @@ function run_mission(
                 "[CONFIG] post_processing.hdf5_export = true needs the HDF5 package loaded (using HDF5); DeepSpaceTelemetry loads it.",
             ),
         )
+    # The payload is read before any directory exists: a series the reader
+    # refuses (a column that is no number, a value beyond Float32) stops the
+    # run as a configuration error and leaves nothing behind.
+    payload = build_instrument(plan.physics, plan.payload_origin, plan.markers)
     run_dir = TelemetryCore.setup_run_dir(
         plan.run_id;
         cfg = plan.cfg,
@@ -1855,7 +1880,14 @@ function run_mission(
     completed = false
     try
         with_supervisor_log(run_dir, plan.retention.log_rotate_bytes) do
-            execute_mission!(plan, run_dir, orig_stdout; figures = figures, owner = record)
+            execute_mission!(
+                plan,
+                run_dir,
+                orig_stdout;
+                figures = figures,
+                owner = record,
+                payload = payload,
+            )
         end
         completed = true
     finally
