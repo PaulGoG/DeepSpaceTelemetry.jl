@@ -42,10 +42,12 @@ downtime, the span of a batch, the grace time, the durations of passes,
 periods and events, the round-trip light time, the spans of the
 post-processing) is below 2⁵³ ms: 2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s. A
 contact pass or a low-latency period lasts at least 1 ms after rounding to
-the millisecond. An integer key holds an integer of 64 bits, the recorder
-fewer than 2⁵³ batches, a log up to its rotation fewer than 2⁵³ bytes, and
-a batch fewer than 2⁶³ payload rows. A value beyond these is refused by its
-key.
+the millisecond. An instant lies within the years 0000 to 9999; a
+`[[labels]]` row lies less than 2⁵³ ms after the payload origin, and a
+marker fewer than 2⁵³ payload rows from it. An integer key holds an integer
+of 64 bits, the recorder fewer than 2⁵³ batches, a log up to its rotation
+fewer than 2⁵³ bytes, and a batch fewer than 2⁶³ payload rows. A value
+beyond these is refused by its key.
 
 Storage is checked before the run: `check_storage_limits` prints a
 per-artifact estimate derived from the configuration (payload, metadata,
@@ -251,7 +253,7 @@ sample_rate = 1024.0
 segment_duration_sec = 60.0
 batch_size = 15
 ```
-With an empty `external_data_columns` the column `Amplitude` is taken when the file has one, and its first column otherwise. Column names are compared without padding and without surrounding quotes, by the validation and by the reader alike; a column to be read that the header names more than once under that comparison is refused, and so is a row with more or fewer fields than the header. Both take the header as the parser reads the table: the delimiter is detected, empty lines before the header row are passed over, and each column is read at the place of its name in that row. The file is UTF-8 text: one in UTF-16 or UTF-32 is refused. A column that is read holds numbers. A finite value beyond the range of `Float32`, 3.4·10³⁸ in magnitude, is refused with its row; `NaN` and infinite values are passed on as they are written, and a column of `true` and `false` gives ones and zeros. Row `r` of the series is the sample at `start_sim_time − initial_downtime_days · 86 400 s + (r − 1) / sample_rate`: the first rows fill the pre-existing blind-spot backlog, a generation gap skips the rows of its interval, and past the last row the payload is zero. Each batch records the row of its first sample (`payload_row`, [Batch Identity → Sample Interval](@ref)).
+With an empty `external_data_columns` the column `Amplitude` is taken when the file has one, and its first column otherwise. Column names are compared without padding and without surrounding quotes, by the validation and by the reader alike; a column to be read that the header names more than once under that comparison is refused, and so is a row with more or fewer fields than the header. Both take the header as the parser reads the table: the delimiter is detected, empty lines before the header row are passed over, and each column is read at the place of its name in that row. The file is UTF-8 text: one in UTF-16 or UTF-32 is refused. A column that is read holds numbers, each rounded to the nearest `Float32`. A finite value that rounds to an infinite one (the largest `Float32` is 3.4028235·10³⁸) is refused with its row, before the run directory is made; `NaN` and infinite values are passed on as they are written, a value of 7·10⁻⁴⁶ or less in magnitude rounds to zero, and a column of `true` and `false` gives ones and zeros. Row `r` of the series is the sample at `start_sim_time − initial_downtime_days · 86 400 s + (r − 1) / sample_rate`: the first rows fill the pre-existing blind-spot backlog, a generation gap skips the rows of its interval, and past the last row the payload is zero. Each batch records the row of its first sample (`payload_row`, [Batch Identity → Sample Interval](@ref)).
 
 A file may carry several columns. `external_data_columns` names those to ingest, in that order; the column taken under an empty list goes under the name `Amplitude`. The ingested columns form one payload and share each batch, transfer and loss draw. Each segment file carries one column per payload column under its name. The names are stamped into the run's provenance and descriptor, and the adapter reads one column (`read_batch`) or all of them (`read_batch_matrix`). A listed column absent from the file's header is rejected at validation.
 

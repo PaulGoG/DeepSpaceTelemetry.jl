@@ -9,8 +9,11 @@ Notable changes to DeepSpaceTelemetry. The format follows
 Corrections of the minors that the review of 3.6.1 left open. The run
 products of the twelve shipped scenarios are unchanged. The changes concern
 configurations and inputs that are now refused by name where they ended in
-an error of the runtime, entered the payload otherwise than they were
-written, or passed a budget they exceed.
+an error of the runtime, entered the payload or a table otherwise than they
+were written, or passed a budget they exceed. The bounds are enforced where
+a configuration is read, the snapshot of a finished run included: a run
+directory whose snapshot holds a value refused below is read with the same
+error by the stage that needs the value (upgrade notes).
 
 ### Fixed
 - A configuration value that becomes an instant or a period of the mission
@@ -41,6 +44,19 @@ written, or passed a budget they exceed.
 - A batch of 2⁶³ payload rows or more (`physics.batch_size` times the
   samples of a segment) is refused by the validation: the row count of a
   batch, an integer product, wrapped.
+- A `[[labels]]` row is refused where its instant lies 2⁵³ ms or more after
+  the payload origin, and a marker where it lies 2⁵³ payload rows or more
+  from it. The instant of a row was computed through an integer product
+  that wraps from 9.2·10¹⁵ rows on: a span ending at row 10¹⁶ of a payload
+  at 4 Hz was written to `label_spans.csv` with its end in the year 4632,
+  without a message. An instant beyond the range of the clock, and the row
+  of a marker beyond 2⁶³, ended in an `InexactError`. The instant is now
+  computed in floating point; rows below 2⁵³ give the same instants.
+- An instant of the configuration (`simulation.start_sim_time`, the time of
+  a marker, the start of a pass or of a low-latency period) outside the
+  years 0000 to 9999 is refused. A string could hold any year, and with an
+  epoch near the end of the range of `DateTime` the end of the mission
+  preceded its start.
 - The storage estimate takes two products in floating point that it took
   as integers. With `packet_loss.max_retries = 4611686018427387904` the
   product with the batch count wrapped: the event logs of a run of 60
@@ -52,21 +68,27 @@ written, or passed a budget they exceed.
   Both are now estimated, and refused over their budgets.
 - A contact pass, a row of a contact-schedule CSV, a low-latency period or
   the period a marker triggers whose duration rounds to 0 ms (half a
-  millisecond, 1.4·10⁻⁷ h, or less) is refused by its key. It was taken as
+  millisecond, 1.39·10⁻⁷ h, or less) is refused by its key. It was taken as
   a window that opens and closes at one instant. The delay of a triggered
   period may still round to zero.
 - An external series in UTF-16 or UTF-32 is refused by the validation, under
   `physics.external_data_path`, as not UTF-8 text. Its header, read as text
   with NUL characters in it, passed the validation under the default column
   list, and the run stopped before its start with
-  "Symbol name may not contain \0".
-- A finite value of an external series that `Float32` does not hold, beyond
-  3.4·10³⁸ in magnitude, is refused with its column and its data row. It
-  entered the payload as an infinite sample. `NaN` and infinite cells
-  written as such are passed on as before, as is a literal beyond the range
-  of `Float64`, which the parser reads as infinite; a value below the least
-  `Float32` rounds to zero; and a column of `true` and `false` gives ones
-  and zeros.
+  "Symbol name may not contain \0". The encoding is judged by the first two
+  rows as the parser reads them, so a compressed series is read as before.
+- A finite value of an external series that rounds to an infinite `Float32`
+  (the largest is 3.4028235·10³⁸) is refused with its column and its data
+  row. It entered the payload as an infinite sample. `NaN` and infinite
+  cells written as such are passed on as before, as is a literal beyond the
+  range of `Float64`, which the parser reads as infinite; a value of
+  7·10⁻⁴⁶ or less in magnitude rounds to zero; and a column of `true` and
+  `false` gives ones and zeros.
+- A series that the reader refuses when it ingests it (a column that holds
+  no numbers, a value beyond `Float32`) stops the run before its directory
+  is made: the payload is read first. The run stopped with the same error
+  after the directory existed and left it behind with `RUN_ABORTED`, its
+  snapshots and three logs.
 - `VirtualInstrument.read_external_series` refuses a column name listed
   twice, as the configuration does. A direct call returned the column twice.
 - The error of the provenance stamp for an external series that the parser
@@ -87,6 +109,8 @@ written, or passed a budget they exceed.
   `Supervisor.complete_run_command`, which returns the exit status. The
   arguments, the messages and the statuses of the script are unchanged; the
   three statuses are now under test.
+- `Supervisor.execute_mission!` takes the payload instrument its caller
+  built (`payload`), and builds it as before when none is given.
 
 ## [3.6.1] - 2026-12-08
 

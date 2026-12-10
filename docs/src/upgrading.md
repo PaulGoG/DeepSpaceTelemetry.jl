@@ -25,7 +25,8 @@ The run-directory contract, the configuration schema and the scripts are
 unchanged, and so are the run products of the twelve shipped scenarios.
 Configurations and inputs that 3.6.1 stopped on with an error of the
 runtime, or took otherwise than they were written, are refused with a
-`[CONFIG]` error that names the key.
+`[CONFIG]` error that names the key or, for a value of an external series,
+the file, the column and the row.
 
 | 3.6.1 | 3.6.2 |
 |---|---|
@@ -33,16 +34,31 @@ runtime, or took otherwise than they were written, are refused with a
 | a recorder capacity of 2⁶³ batches or more, or a log rotation size of 2⁶³ bytes or more, ends in an `InexactError` | refused by its key from 2⁵³ batches, or bytes, on |
 | an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
 | a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
-| a contact pass, a schedule row, a low-latency period or a triggered period shorter than half a millisecond is a window of no length | refused by its key |
+| a contact pass, a schedule row, a low-latency period or a triggered period of half a millisecond or less is a window of no length | refused by its key |
+| a `[[labels]]` row from 9.2·10¹⁵ on is written to `label_spans.csv` with a wrapped instant (row 10¹⁶ at 4 Hz: the year 4632); the instant of a row beyond the range of the clock, and the row of a marker beyond 2⁶³, end in an `InexactError` | refused where the row lies 2⁵³ ms or more after the payload origin, or the marker 2⁵³ rows or more from it; repeat |
+| an instant given as a string may lie in any year; near the end of the range of `DateTime` the mission ends before it starts | refused outside the years 0000 to 9999 |
 | `packet_loss.max_retries` near the end of the integer range, or a run of about 1.5·10⁹ batches or more, passes a storage budget on a product that wrapped | estimated, and refused over the budget |
 | an external series in UTF-16 or UTF-32 passes the validation under the default column list and stops the run before its start with "Symbol name may not contain \0" | refused by the validation as not UTF-8 text |
-| a finite value of an external series beyond 3.4·10³⁸ in magnitude enters the payload as an infinite sample | refused with its column and data row; repeat |
+| a finite value of an external series that rounds to an infinite `Float32` (beyond 3.4028235·10³⁸ in magnitude) enters the payload as an infinite sample | refused with its column and data row; repeat |
+| a series whose column holds no numbers stops the run after its directory is made, which is left with `RUN_ABORTED` | the run stops before any directory exists, as for every other refusal of the configuration |
 | `VirtualInstrument.read_external_series` returns a column twice for a name listed twice | refused, as by the configuration |
 | the log says that an external series covers so many "mission days", counted from the payload origin | "days of payload", from the payload origin |
 
 A run made from an external series with a finite value beyond the range of
 `Float32` holds infinite samples at those rows and should be repeated from a
-corrected series.
+corrected series. So should a run whose `label_spans.csv` holds a span from
+row 9.2·10¹⁵ on.
+
+The bounds are enforced where a configuration is read, and the snapshot of a
+finished run is read by the same functions. A run directory of 3.6.1 or
+earlier whose `config_snapshot.toml` holds a value that 3.6.2 refuses (a
+duration of 2⁵³ ms or more, a contact window that rounds to 0 ms, a recorder
+of 2⁵³ batches or more) is therefore read with the same `[CONFIG]` error by
+whatever needs that value. For a pass of half a millisecond or less the
+delivery table fails as one stage of the post-processing, with the error in
+`supervisor.log`; `complete_run` still settles the directory, and the run
+adapter opens it. No shipped scenario holds such a value. Such a directory
+is post-processed with the release that wrote it.
 
 ## From 3.6.0 to 3.6.1
 
