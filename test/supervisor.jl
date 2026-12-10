@@ -2244,3 +2244,45 @@ end
         end
     end
 end
+
+@testset "A generation gap that ends after the year 9999" begin
+    # One mission day of deterministic_1d on the tick clock (it starts at
+    # 2035-01-01T06:00:00 after 6 h of initial downtime) with a gap in
+    # generation from mission day 0.5 over 7.0e7 h: the emitter logs the end of
+    # the gap ahead of the clock, at 2035-01-01T18:00 plus 7.0e7 h, in the year 10 020.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        cfg["disruption"] = Dict{String,Any}(
+            "events" => Any[Dict{String,Any}(
+                "type" => "antenna_repointing",
+                "affects" => "generation",
+                "start_day" => 0.5,
+                "duration_hours" => 7.0e7,
+            )],
+        )
+        run_id = "TEST_RUN_long_gap_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "component_events.csv"))
+        events = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
+        gap = events[events.Batch .== "SCHEDULED", :]
+        @test gap.Event == ["gap_start", "gap_end"]
+        @test gap.SimTime ==
+              [DateTime(2035, 1, 1, 18), DateTime(2035, 1, 1, 18) + Hour(70_000_000)]
+        # The table is written with the whole year.
+        @test "10020-07-25T10:00:00.0,SCHEDULED,gap_end" in
+              readlines(joinpath(run_dir, "events_tx.csv"))
+    end
+end

@@ -219,7 +219,9 @@ end
         ("low_latency", 7_920_000_001, 95_040_000_000),
     ]
 
-    # A label span beyond the year 9999: kept in a snapshot, refused on writing
+    # A label span beyond the year 9999: a snapshot may hold it, and the table
+    # is written with the whole year, where the format would have written its
+    # last four digits
     dir = snapshot_dir(
         4.0,
         "labels" => Any[Dict{String,Any}(
@@ -230,10 +232,39 @@ end
         validate = false,
     )
     @test ("label", 1, 10^16) in spans(dir)
-    @test_throws ArgumentError with_logger(() -> Masks.write_label_spans(dir), NullLogger())
-    @test_throws "outside the years 0000 to 9999" with_logger(
-        () -> Masks.write_label_spans(dir),
-        NullLogger(),
+    path = with_logger(() -> Masks.write_label_spans(dir), NullLogger())
+    @test isfile(path)
+    row = only(filter(r -> r.Class == "label", eachrow(TelemetryCore.read_table(path))))
+    @test row.ContentStart == DateTime(2035, 1, 1, 6)
+    # 10^16 rows at 4 Hz are 2.5e15 s.
+    @test row.ContentEnd == DateTime(2035, 1, 1, 6) + Millisecond(2_500_000_000_000_000_000)
+    @test any(l -> endswith(l, ",79223881-04-08T10:26:40.0"), readlines(path))
+
+    # A span that ends at the turn of the year 10000: the mission ends one
+    # millisecond before it, and the end of the blackout span is the instant of
+    # the row after the last, which rounds to the first instant of the year 10000.
+    dir = snapshot_dir(
+        4.0,
+        "simulation" => Dict{String,Any}(
+            "mode" => "tick",
+            "start_sim_time" => "9999-12-31T00:00:00",
+            "mission_days" => 86_399_999 / 86_400_000,
+            "initial_downtime_days" => 0.0,
+            "rng_seed" => 1,
+        ),
+        "disruption" => Dict{String,Any}(
+            "events" =>
+                Any[Dict{String,Any}("start_day" => 0.5, "duration_hours" => 24.0)],
+        ),
     )
-    @test !isfile(joinpath(dir, "label_spans.csv"))
+    @test spans(dir) == [("contact", 115201, 230400), ("blackout", 172801, 345600)]
+    path = with_logger(() -> Masks.write_label_spans(dir), NullLogger())
+    blackout =
+        only(filter(r -> r.Class == "blackout", eachrow(TelemetryCore.read_table(path))))
+    @test blackout.ContentStart == DateTime(9999, 12, 31, 12)
+    @test blackout.ContentEnd == DateTime(10000)
+    @test any(
+        l -> endswith(l, ",9999-12-31T12:00:00.0,10000-01-01T00:00:00.0"),
+        readlines(path),
+    )
 end

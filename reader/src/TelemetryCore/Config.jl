@@ -136,9 +136,12 @@ wherever it holds a delimiter or an ASCII letter, and the line end of the
 header leaves one at the head of the second row (little-endian) or at the
 end of the first (big-endian). A byte-order mark opens the first cell with
 the bytes `FF FE` or `FE FF`. The test is therefore a NUL in the header row,
-a NUL at the head of the second row, or a mark; a NUL elsewhere in a UTF-8
-file, in a cell of text, is none of these. The rows are read after
-decompression, as the table is, and without the test of their length.
+a NUL in the first cell of the second row, or a mark; a NUL in another cell
+of a UTF-8 file, in a column of text, is none of these. The rows are read
+after decompression, as the table is, and without the test of their length.
+The test is a heuristic on what the parser makes of the bytes: a file it
+does not recognise, such as a single column without a mark whose first two
+rows hold no ASCII character, is refused later as a column without numbers.
 """
 function wide_encoding(path::AbstractString)
     rows = CSV.read(
@@ -154,7 +157,7 @@ function wide_encoding(path::AbstractString)
     mark = first(codeunits(coalesce(rows[1, 1], "")), 2)
     (mark == [0xff, 0xfe] || mark == [0xfe, 0xff]) && return true
     any(cell -> !ismissing(cell) && '\0' in cell, rows[1, :]) && return true
-    return size(rows, 1) >= 2 && startswith(coalesce(rows[2, 1], ""), '\0')
+    return size(rows, 1) >= 2 && '\0' in coalesce(rows[2, 1], "")
 end
 
 """
@@ -2022,9 +2025,9 @@ already parsed, strings are read as ISO-8601; anything else is rejected
 with a `[CONFIG]` error naming `name`. So is an instant outside the years
 0000 to 9999, which a string can hold: the spans of the configuration, each
 below 2⁵³ ms, are added to these instants, and the sum stays within the
-range of `DateTime` for them. The year of a string is judged as written, by
-its digits: one of nine digits can pass the range of `DateTime` and come
-back as a year of four.
+range of `DateTime` for them. The year of a string is also judged as
+written: one of more than four digits is refused, since a year of nine
+digits can pass the range of `DateTime` and come back as one of four.
 """
 function parsed_datetime(v, name::String)
     instant = if v isa DateTime
@@ -2041,9 +2044,11 @@ function parsed_datetime(v, name::String)
             config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
         end
     end
-    written = v isa AbstractString ? occursin(r"^\s*[0-9]{1,4}-", v) : true
-    (written && 0 <= Dates.year(instant) <= 9999) ||
+    0 <= Dates.year(instant) <= 9999 ||
         config_error("[CONFIG] $name = $v lies outside the years 0000 to 9999.")
+    (v isa AbstractString && !occursin(r"^\s*[0-9]{1,4}-", v)) && config_error(
+        "[CONFIG] $name = $v writes its year with more than four digits: an instant lies within the years 0000 to 9999.",
+    )
     return instant
 end
 

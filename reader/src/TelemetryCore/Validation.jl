@@ -37,10 +37,8 @@ Errors:
     the test no longer tells an integer product; and a batch of 2⁶³ payload
     rows or more (`batch_size` times the samples of a segment), which the
     row count of a batch does not hold
-  - a run whose payload origin or mission end lies outside the years 0000
-    to 9999, and a `[[labels]]` row whose instant on the payload grid does:
-    the tables of a run hold years of four digits
-  - a marker 2⁵³ payload rows or more from the payload origin
+  - a `[[labels]]` row whose instant on the payload grid lies 2⁵³ ms or more
+    after the payload origin, and a marker 2⁵³ payload rows or more from it
   - `data_source = "external"` with a missing file, with a file in UTF-16 or
     UTF-32, with a header that names a column to be read more than once
     (padding and quotes apart), or with an `external_data_columns` entry
@@ -190,13 +188,6 @@ function validate_config(cfg::AbstractDict)
     mission_days = simulation.mission_days
     downtime = simulation.initial_downtime_days
     t_start = simulation.start_sim_time
-    # The record of a run, from its payload origin to the end of its
-    # mission, is written to its tables with years of four digits.
-    record_start = t_start - Millisecond(round(Int, downtime * MS_PER_DAY))
-    record_end = t_start + Millisecond(round(Int, mission_days * MS_PER_DAY))
-    (TABLE_YEARS[1] <= record_start && record_end < TABLE_YEARS[2]) || config_error(
-        "[CONFIG] The run spans $record_start to $record_end (simulation.start_sim_time, less the initial downtime, plus the mission span): its instants lie within the years 0000 to 9999, which its tables hold with four digits.",
-    )
     storage_budget(cfg)
 
     # -- [physics] --
@@ -295,20 +286,17 @@ function validate_config(cfg::AbstractDict)
         @warn "[CONFIG] contacts.seasonal_extension_hours > 0 without contacts.season_peak_day_of_year: the default peak day is 172, while the shipped scenarios set 89 (manual, Physics page)."
     end
     # Label rows and marker instants are placed on the payload grid when the
-    # run starts (label_spans.csv, markers.csv). The end of a span is the
-    # instant of the row after its last, and it is written with a year of
-    # four digits.
+    # run starts (label_spans.csv, markers.csv): each must be countable
+    # there. The end of a span is the instant of the row after its last; its
+    # offset is rounded as that instant is (`payload_row_time`).
     origin = payload_origin(cfg)
-    last_offset_ms = Dates.value(TABLE_YEARS[2] - origin)
     for (i, span) in enumerate(label_settings(cfg)),
         (key, row) in
         (("label_start_index", span.row_first), ("label_end_index", span.row_last))
 
-        # Rounded to the millisecond as the instant of the row is
-        # (`payload_row_time`), so that what passes here can be written.
         offset_ms = round(1000.0 * row / physics.sample_rate)
-        offset_ms < last_offset_ms || config_error(
-            "[CONFIG] labels[$i].$key = $row lies $(offset_ms / 1000) s after the payload origin ($origin) at physics.sample_rate = $(physics.sample_rate) Hz, beyond the year 9999: the tables of a run hold years of four digits.",
+        offset_ms < maxintfloat(Float64) || config_error(
+            "[CONFIG] labels[$i].$key = $row lies $(offset_ms / 1000) s after the payload origin at physics.sample_rate = $(physics.sample_rate) Hz, beyond the millisecond grid: a payload row lies below 2⁵³ ms (9.0·10¹² s).",
         )
     end
     for marker in event_marker_settings(cfg)
