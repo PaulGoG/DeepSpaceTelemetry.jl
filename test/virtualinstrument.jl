@@ -505,3 +505,97 @@ end
     coarse = VirtualInstrument.InstrumentState(origin, 0.3, 5.0, "synthetic", "")
     @test [VirtualInstrument.payload_row(coarse, k) for k in 1:4] == [1, 3, 5, 7]
 end
+
+@testset "External series: range, listed names, encoding" begin
+    mktempdir() do dir
+        # The error of a read, or `nothing`.
+        refusal(path, columns = String[]) =
+            try
+                with_logger(
+                    () -> VirtualInstrument.read_external_series(path, columns),
+                    NullLogger(),
+                )
+                nothing
+            catch e
+                e
+            end
+        column(path) = vec(first(VirtualInstrument.read_external_series(path)))
+        function written(name, text)
+            path = joinpath(dir, name)
+            write(path, text)
+            return path
+        end
+        function refused_with(path, prefix, columns = String[])
+            err = refusal(path, columns)
+            @test err isa ArgumentError
+            @test startswith(err.msg, prefix)
+            return err
+        end
+
+        # A finite value that Float32 does not hold is refused, with its row.
+        path = written("beyond_1.csv", "Amplitude\n1.0\n1e39\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 2 (1.0e39)",
+        )
+        path = written("beyond_2.csv", "Amplitude\n-1e39\n1.0\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 1 (-1.0e39)",
+        )
+        path = written("beyond_3.csv", "A,B\n1,2\n3,3.5e38\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column B in $path holds a value beyond the range of Float32 at data row 2 (3.5e38)",
+            ["A", "B"],
+        )
+        path = written("beyond_4.csv", "Amplitude\n1\n" * "1" * "0"^40 * "\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 2 (",
+        )
+
+        # Values that are read.
+        path = written("read_1.csv", "Amplitude\n3.4e38\n-3.4e38\n")
+        @test column(path) == Float32[3.4e38, -3.4e38]
+        # Below the least Float32 a value rounds to zero.
+        path = written("read_2.csv", "Amplitude\n1.0\n1e-50\n")
+        @test column(path) == Float32[1.0, 0.0]
+        # 2^24 + 1 rounds to 2^24.
+        path = written("read_3.csv", "Amplitude\n1\n16777217\n")
+        @test column(path) == Float32[1.0, 1.6777216f7]
+        # Non-finite values written out are passed on.
+        path = written("read_4.csv", "Amplitude\n1.0\nNaN\nInf\n-Inf\n")
+        samples = column(path)
+        @test length(samples) == 4
+        @test samples[1] == 1.0f0
+        @test isnan(samples[2])
+        @test samples[3] == Inf32
+        @test samples[4] == -Inf32
+        # The parser reads a literal beyond Float64 as infinite.
+        path = written("read_5.csv", "Amplitude\n1.0\n1e400\n")
+        @test column(path)[2] == Inf32
+        # A column of true and false gives ones and zeros.
+        path = written("read_6.csv", "Time,Amplitude\n0,true\n1,false\n2,true\n")
+        @test column(path) == Float32[1.0, 0.0, 1.0]
+
+        # A name listed twice.
+        path = written("listed.csv", "A,B\n1,2\n3,4\n")
+        @test_throws "[CONFIG] The columns to read from the external data CSV at $path must be unique" VirtualInstrument.read_external_series(
+            path,
+            ["A", "A"],
+        )
+        samples, names = VirtualInstrument.read_external_series(path, ["B", "A"])
+        @test samples == Float32[2 1; 4 3]
+        @test names == ["B", "A"]
+
+        # A series in UTF-16.
+        text = "Time,Amplitude\n0,5\n1,6\n"
+        path = written(
+            "utf16.csv",
+            vcat(UInt8[0xff, 0xfe], reinterpret(UInt8, htol.(transcode(UInt16, text)))),
+        )
+        err = refused_with(path, "[CONFIG] Failed to parse external data CSV at $path")
+        @test occursin("not UTF-8 text", err.msg)
+    end
+end
