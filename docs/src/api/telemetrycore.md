@@ -24,6 +24,7 @@ DeepSpaceTelemetry.TelemetryCore.ambiguous_names
 DeepSpaceTelemetry.TelemetryCore.file_fault
 DeepSpaceTelemetry.TelemetryCore.schedule_duration
 DeepSpaceTelemetry.TelemetryCore.csv_header
+DeepSpaceTelemetry.TelemetryCore.wide_encoding
 DeepSpaceTelemetry.TelemetryCore.csv_row_count
 DeepSpaceTelemetry.TelemetryCore.read_schedule_csv
 DeepSpaceTelemetry.TelemetryCore.load_run_config_with_source

@@ -37,6 +37,8 @@ Errors:
     the test no longer tells an integer product; and a batch of 2⁶³ payload
     rows or more (`batch_size` times the samples of a segment), which the
     row count of a batch does not hold
+  - a `[[labels]]` row whose instant on the payload grid lies 2⁵³ ms or more
+    after the payload origin, and a marker 2⁵³ payload rows or more from it
   - `data_source = "external"` with a missing file, with a file in UTF-16 or
     UTF-32, with a header that names a column to be read more than once
     (padding and quotes apart), or with an `external_data_columns` entry
@@ -211,8 +213,10 @@ function validate_config(cfg::AbstractDict)
             "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples is not an integer: a segment would hold $(round(Int, n_samples)) samples, and the payload rows would no longer lie at (r − 1) / sample_rate, as the row tables (masks/gaps.csv, holes.csv, label_spans.csv) and the payload_row stamps require. Choose values whose product is an integer.",
         )
     # The rows of a batch are counted as an integer (`points_per_batch`):
-    # from 2⁶³ on the product of the two counts would wrap.
-    batch_rows = physics.batch_size * n_samples
+    # from 2⁶³ on the product of the two counts would wrap. The samples are
+    # rounded as that count rounds them: a product the grid test accepts can
+    # lie below its integer.
+    batch_rows = physics.batch_size * round(n_samples)
     batch_rows < 2.0^63 || config_error(
         "[CONFIG] physics.batch_size × physics.sample_rate × physics.segment_duration_sec = $batch_rows: a batch holds fewer than 2⁶³ payload rows.",
     )
@@ -281,7 +285,25 @@ function validate_config(cfg::AbstractDict)
     )
         @warn "[CONFIG] contacts.seasonal_extension_hours > 0 without contacts.season_peak_day_of_year: the default peak day is 172, while the shipped scenarios set 89 (manual, Physics page)."
     end
-    label_settings(cfg)
+    # Label rows and marker instants are placed on the payload grid when the
+    # run starts (label_spans.csv, markers.csv): each must be countable
+    # there. The end of a span is the instant of the row after its last.
+    for (i, span) in enumerate(label_settings(cfg)),
+        (key, row) in
+        (("label_start_index", span.row_first), ("label_end_index", span.row_last))
+
+        offset_sec = Float64(row) / physics.sample_rate
+        1000 * offset_sec < maxintfloat(Float64) || config_error(
+            "[CONFIG] labels[$i].$key = $row lies $offset_sec s after the payload origin at physics.sample_rate = $(physics.sample_rate) Hz, beyond the millisecond grid: a payload row lies below 2⁵³ ms (9.0·10¹² s).",
+        )
+    end
+    origin = payload_origin(cfg)
+    for marker in event_marker_settings(cfg)
+        rows = Dates.value(marker.time - origin) * physics.sample_rate / 1000
+        abs(rows) < maxintfloat(Float64) || config_error(
+            "[CONFIG] The time of the marker \"$(marker.label)\" ($(marker.time)) lies $rows payload rows from the payload origin at physics.sample_rate = $(physics.sample_rate) Hz: a payload row is counted below 2⁵³.",
+        )
+    end
     ground_settings(cfg)
     publication_settings(cfg)
 

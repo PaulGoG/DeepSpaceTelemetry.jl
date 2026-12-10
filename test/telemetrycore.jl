@@ -2297,7 +2297,7 @@ end
     dot = Char(0x00b7)
     times = Char(0x00d7)
     sup53 = "$(Char(0x2075))$(Char(0x00b3))"
-    days_bound = "1.0$(dot)10$(Char(0x2078)) days"
+    days_bound = "1.04$(dot)10$(Char(0x2078)) days"
     seconds_bound = "9.0$(dot)10$(Char(0x00b9))$(Char(0x00b2)) s"
     hours_bound = "2.5$(dot)10$(Char(0x2079)) h"
     mib_bound = "8.6$(dot)10$(Char(0x2079)) MiB"
@@ -2305,10 +2305,11 @@ end
         subject * " is beyond the millisecond grid: a duration is below 2$sup53 ms ($bound)"
 
     # Group A: spans beyond the millisecond grid, each refused value also by the validation.
-    refused = Dict{String,Any}[]
-    function refuse!(cfg, f, msg)
+    # Each is stored with the key the message of the validation must name.
+    refused = Tuple{Dict{String,Any},String}[]
+    function refuse!(cfg, f, msg, key::String)
         @test_throws msg f(cfg)
-        push!(refused, cfg)
+        push!(refused, (cfg, key))
         return nothing
     end
 
@@ -2319,7 +2320,16 @@ end
         set(tick_cfg(), "simulation", "mission_days", 1.1e8),
         TelemetryCore.mission_days_setting,
         grid("[CONFIG] simulation.mission_days = 1.1e8 days", days_bound),
+        "simulation.mission_days",
     )
+    # An integer value times the unit must not wrap.
+    @test TelemetryCore.checked_span(2, :h, "x") === 2.0
+    @test_throws "[CONFIG] x = 4611686018427387904 h is beyond the millisecond grid" TelemetryCore.checked_span(
+        2^62,
+        :h,
+        "x",
+    )
+    @test_throws ArgumentError TelemetryCore.checked_span(1.0, :weeks, "x")
 
     @test TelemetryCore.mission_wall_seconds(
         set(valid_test_cfg(), "simulation", "mission_wall_seconds", 9.0e12),
@@ -2328,6 +2338,7 @@ end
         set(valid_test_cfg(), "simulation", "mission_wall_seconds", 9.1e12),
         TelemetryCore.mission_wall_seconds,
         grid("[CONFIG] simulation.mission_wall_seconds = 9.1e12 s", seconds_bound),
+        "simulation.mission_wall_seconds",
     )
 
     @test TelemetryCore.mission_span_days(
@@ -2337,6 +2348,7 @@ end
         set(valid_test_cfg(), "simulation", "mission_wall_seconds", 2.6e9),
         TelemetryCore.mission_span_days,
         "[CONFIG] simulation.mission_wall_seconds $times simulation.speed_up = 9.36e12 s of mission time is beyond the millisecond grid: a mission spans less than 2$sup53 ms ($days_bound)",
+        "simulation.speed_up",
     )
 
     @test TelemetryCore.simulation_settings(
@@ -2346,6 +2358,7 @@ end
         set(valid_test_cfg(), "simulation", "initial_downtime_days", 1.1e8),
         TelemetryCore.simulation_settings,
         grid("[CONFIG] simulation.initial_downtime_days = 1.1e8 days", days_bound),
+        "simulation.initial_downtime_days",
     )
 
     # The recorder capacity is a count of batches, not a span on the clock:
@@ -2360,6 +2373,7 @@ end
         set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 7.0e13),
         TelemetryCore.onboard_capacity,
         "[CONFIG] telemetry.onboard_capacity_days = 7.0e13 days is the production of 1.008e16 batches of 600.0 s: the recorder capacity is counted in batches, fewer than 2$sup53",
+        "telemetry.onboard_capacity_days",
     )
 
     telemetry = TelemetryCore.telemetry_settings(
@@ -2375,6 +2389,7 @@ end
         far,
         TelemetryCore.telemetry_settings,
         "[CONFIG] telemetry.range_million_km = 1.4e12 gives a round-trip light time of",
+        "telemetry.range_million_km",
     )
     far_err = caught(() -> TelemetryCore.telemetry_settings(far))
     @test occursin(
@@ -2400,6 +2415,7 @@ end
         physics_cfg(1.0e-3, 1.0e9, 9008),
         TelemetryCore.physics_settings,
         "[CONFIG] physics.batch_size $times physics.segment_duration_sec = 9.008e12 s is beyond the millisecond grid: a batch spans less than 2$sup53 ms ($seconds_bound)",
+        "physics.segment_duration_sec",
     )
     # The rows of a batch are an integer product, judged by the validation
     # after the sample grid: 2^40 samples per segment in batches of 2^23 - 1
@@ -2412,6 +2428,17 @@ end
     @test wrapped isa ArgumentError
     @test wrapped.msg ==
           "[CONFIG] physics.batch_size $times physics.sample_rate $times physics.segment_duration_sec = 9.223372036854776e18: a batch holds fewer than 2$(Char(0x2076))$(Char(0x00b3)) payload rows."
+    # A sample count two units in the last place below 2^40 passes the grid
+    # test and is counted as 2^40 samples.
+    near = physics_cfg(2.0^40 - 2.0^-12, 1.0, 2^23)
+    err = refusal(near)
+    @test err isa ArgumentError
+    @test err.msg ==
+          "[CONFIG] physics.batch_size $times physics.sample_rate $times physics.segment_duration_sec = 9.223372036854776e18: a batch holds fewer than 2$(Char(0x2076))$(Char(0x00b3)) payload rows."
+    below = physics_cfg(2.0^40 - 2.0^-12, 1.0, 2^23 - 1)
+    @test refusal(below) === nothing
+    @test TelemetryCore.points_per_batch(TelemetryCore.physics_settings(below)) ==
+          (2^23 - 1) * 2^40
 
     # The ground processing budget annotates a figure and is not placed on
     # the clock: it has no bound of this kind.
@@ -2428,6 +2455,7 @@ end
             set(valid_test_cfg(), "post_processing", key, 2.6e9),
             TelemetryCore.post_processing_settings,
             grid("[CONFIG] post_processing.$key = 2.6e9 h", hours_bound),
+            "post_processing.$key",
         )
     end
 
@@ -2443,6 +2471,7 @@ end
         event_cfg("start_day" => 1.1e8),
         TelemetryCore.disruption_event_settings,
         grid("[CONFIG] disruption.events[1].start_day = 1.1e8 days", days_bound),
+        "disruption.events[1].start_day",
     )
     result = TelemetryCore.disruption_event_settings(event_cfg("duration_hours" => 2.5e9))
     @test only(result).duration_hours == 2.5e9
@@ -2450,6 +2479,7 @@ end
         event_cfg("duration_hours" => 2.6e9),
         TelemetryCore.disruption_event_settings,
         grid("[CONFIG] disruption.events[1].duration_hours = 2.6e9 h", hours_bound),
+        "disruption.events[1].duration_hours",
     )
     result = TelemetryCore.disruption_event_settings(event_cfg("recovery_hours" => 2.5e9))
     @test only(result).recovery_hours == 2.5e9
@@ -2457,6 +2487,7 @@ end
         event_cfg("recovery_hours" => 2.6e9),
         TelemetryCore.disruption_event_settings,
         grid("[CONFIG] disruption.events[1].recovery_hours = 2.6e9 h", hours_bound),
+        "disruption.events[1].recovery_hours",
     )
     # The recovery is not read for a gap in generation.
     result = TelemetryCore.disruption_event_settings(
@@ -2476,6 +2507,7 @@ end
         set(valid_test_cfg(), "retention", "grace_hours", 2.6e9),
         TelemetryCore.retention_settings,
         grid("[CONFIG] retention.grace_hours = 2.6e9 h", hours_bound),
+        "retention.grace_hours",
     )
     rotate = TelemetryCore.retention_settings(
         set(valid_test_cfg(), "retention", "log_rotate_mb", 8.5e9),
@@ -2485,12 +2517,14 @@ end
         set(valid_test_cfg(), "retention", "log_rotate_mb", 9.0e9),
         TelemetryCore.retention_settings,
         "[CONFIG] retention.log_rotate_mb = 9.0e9 is beyond the size a log is counted to: below 2$sup53 bytes ($mib_bound)",
+        "retention.log_rotate_mb",
     )
 
-    for cfg in refused
+    for (cfg, key) in refused
         err = refusal(cfg)
         @test err isa ArgumentError
         @test startswith(err.msg, "[CONFIG]")
+        @test occursin(key, err.msg)
     end
 
     # Group B: integers beyond the range of Int.
@@ -2550,6 +2584,14 @@ end
     ).rng_seed === typemax(Int)
 
     # Group C: a duration that rounds to 0 ms (half a millisecond is 1.39e-7 h).
+    @test TelemetryCore.hours_period(1.4e-7, "x"; positive = true) == Millisecond(1)
+    @test_throws "[CONFIG] x = 1.38e-7 h rounds to 0 ms" TelemetryCore.hours_period(
+        1.38e-7,
+        "x";
+        positive = true,
+    )
+    # Without `positive`, a delay may round to zero.
+    @test TelemetryCore.hours_period(1.38e-7, "x") == Millisecond(0)
     pass_cfg(h) = set(
         valid_test_cfg(),
         "contacts",
@@ -2659,6 +2701,24 @@ end
                 UInt8[0xff, 0xfe, 0x00, 0x00],
                 reinterpret(UInt8, htol.(UInt32.(collect(text)))),
             ),
+            # UTF-16LE without a byte-order mark and a name of two CJK characters:
+            # the header row holds no NUL, the first data row does.
+            UInt8[
+                0x2f,
+                0x63,
+                0x45,
+                0x5e,
+                0x0a,
+                0x00,
+                0x30,
+                0x00,
+                0x0a,
+                0x00,
+                0x31,
+                0x00,
+                0x0a,
+                0x00,
+            ],
         )
         for bytes in encodings
             write(path, bytes)
@@ -2682,5 +2742,80 @@ end
             )
             @test occursin("not UTF-8 text", err.msg)
         end
+        write(path, last(encodings))
+        @test TelemetryCore.wide_encoding(path) == true
+        write(path, text)
+        @test TelemetryCore.wide_encoding(path) == false
     end
+
+    # Group F: label rows, marker instants and the years of an instant.
+    # 10^16 rows at 1e9 Hz are 1e7 s; a thousand times the row leaves Int64.
+    @test TelemetryCore.payload_row_time(DateTime(2035), 1.0e9, 10^16 + 1) ==
+          DateTime(2035) + Millisecond(10_000_000_000)
+
+    function labelled(first, last)
+        cfg = valid_test_cfg()
+        cfg["labels"] = Any[Dict{String,Any}(
+            "label" => "a",
+            "label_start_index" => first,
+            "label_end_index" => last,
+        )]
+        return cfg
+    end
+    # The valid configuration samples at 4 Hz.
+    @test refusal(labelled(1, 36_000_000_000_000)) === nothing
+    err = refusal(labelled(1, 36_100_000_000_000))
+    @test err isa ArgumentError
+    @test err.msg ==
+          "[CONFIG] labels[1].label_end_index = 36100000000000 lies 9.025e12 s after the payload origin at physics.sample_rate = 4.0 Hz, beyond the millisecond grid: a payload row lies below 2$sup53 ms (9.0$(dot)10$(Char(0x00b9))$(Char(0x00b2)) s)."
+    err = refusal(labelled(10^16, 10^16))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] labels[1].label_start_index = 10000000000000000 lies 2.5e15 s after the payload origin",
+    )
+
+    function marked(time)
+        cfg = valid_test_cfg()
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}("sample_rate" => 1.0e8, "segment_duration_sec" => 1.0),
+        )
+        cfg["events"] = Dict{String,Any}(
+            "markers" => Any[Dict{String,Any}("time" => time, "label" => "far")],
+        )
+        return cfg
+    end
+    @test refusal(marked("2035-01-02T00:00:00")) === nothing
+    err = refusal(marked("9999-12-31T00:00:00"))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] The time of the marker \"far\" (9999-12-31T00:00:00) lies ",
+    )
+    @test occursin(
+        "payload rows from the payload origin at physics.sample_rate = 1.0e8 Hz: a payload row is counted below 2$sup53.",
+        err.msg,
+    )
+
+    # The years of an instant.
+    @test TelemetryCore.parsed_datetime("9999-12-31T23:59:59", "x") ==
+          DateTime(9999, 12, 31, 23, 59, 59)
+    @test TelemetryCore.parsed_datetime("0000-01-01T00:00:00", "x") == DateTime(0)
+    @test_throws "[CONFIG] x = 10000-01-01T00:00:00 lies outside the years 0000 to 9999" TelemetryCore.parsed_datetime(
+        "10000-01-01T00:00:00",
+        "x",
+    )
+    @test_throws "lies outside the years 0000 to 9999" TelemetryCore.parsed_datetime(
+        "-0001-01-01T00:00:00",
+        "x",
+    )
+    err = refusal(
+        set(valid_test_cfg(), "simulation", "start_sim_time", "292277025-01-01T00:00:00"),
+    )
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] simulation.start_sim_time = 292277025-01-01T00:00:00 lies outside the years 0000 to 9999",
+    )
 end

@@ -101,12 +101,10 @@ string, a file without rows an empty vector. The delimiter is detected, empty
 lines before the header are passed over, and quoted names, line ends and a
 UTF-8 byte-order mark are read as in the table itself: the header judged is
 the header the table is read by. Malformed quoting in that row is a
-`CSV.ParseError`. A header that holds NUL characters, or that opens with a
-UTF-16 byte-order mark, is an `ArgumentError`: the file is in UTF-16 or
-UTF-32, which the parser reads as UTF-8 text with NUL characters in it. The
-callers report both with the other faults of the file ([`file_fault`](@ref)).
-The parser indexes the rows of the whole file for this read, about 17 bytes
-a row.
+`CSV.ParseError`. A file in UTF-16 or UTF-32 ([`wide_encoding`](@ref)) is an
+`ArgumentError`. The callers report both with the other faults of the file
+([`file_fault`](@ref)). The parser indexes the rows of the whole file for
+each read, about 17 bytes a row.
 """
 function csv_header(path::AbstractString)
     row = CSV.read(
@@ -120,19 +118,44 @@ function csv_header(path::AbstractString)
         on_error = :error,
     )
     isempty(row) && return String[]
-    names = String[csv_column_name(coalesce(cell, "")) for cell in row[1, :]]
-    # A file in UTF-16 or UTF-32 reads as text with NUL characters in it; its
-    # byte-order mark, if it has one, opens the first name with two bytes
-    # that are no UTF-8.
-    mark = isempty(names) ? UInt8[] : first(codeunits(names[1]), 2)
-    if any(name -> '\0' in name, names) || mark == [0xff, 0xfe] || mark == [0xfe, 0xff]
-        throw(
-            ArgumentError(
-                "the header row holds NUL characters or a UTF-16 byte-order mark: the file is not UTF-8 text",
-            ),
-        )
-    end
-    return names
+    wide_encoding(path) && throw(
+        ArgumentError(
+            "the first rows hold NUL characters or a UTF-16 byte-order mark: the file is not UTF-8 text",
+        ),
+    )
+    return String[csv_column_name(coalesce(cell, "")) for cell in row[1, :]]
+end
+
+"""
+    wide_encoding(path::AbstractString) -> Bool
+
+Whether a CSV file is in UTF-16 or UTF-32, judged by its first two rows as
+the parser reads them, as text: such a file reads as UTF-8 text with a NUL
+character beside every ASCII character it holds, and its byte-order mark, if
+it has one, opens the first cell with the bytes `FF FE` or `FE FF`. The
+second row is read because a single column whose name holds no ASCII
+character leaves no NUL in the header row; a digit of its first number does.
+The rows are read after decompression, as the table is, and without the test
+of their length. A file of one column, no mark, and no ASCII character in
+its first two rows is not recognised.
+"""
+function wide_encoding(path::AbstractString)
+    rows = CSV.read(
+        path,
+        DataFrame;
+        header = false,
+        limit = 2,
+        types = String,
+        stringtype = String,
+        on_error = :collect,
+    )
+    isempty(rows) && return false
+    mark = first(codeunits(coalesce(rows[1, 1], "")), 2)
+    (mark == [0xff, 0xfe] || mark == [0xfe, 0xff]) && return true
+    return any(
+        column -> any(cell -> !ismissing(cell) && '\0' in cell, column),
+        eachcol(rows),
+    )
 end
 
 """
@@ -267,13 +290,15 @@ fails.
 function checked_span(value::Real, unit::Symbol, name::String)
     ms_per_unit, bound =
         unit === :h ? (MS_PER_HOUR, "2.5·10⁹ h") :
-        unit === :days ? (MS_PER_DAY, "1.0·10⁸ days") :
+        unit === :days ? (MS_PER_DAY, "1.04·10⁸ days") :
         unit === :s ? (1000, "9.0·10¹² s") :
         throw(ArgumentError("unit must be :h, :days or :s (got $(repr(unit)))."))
-    abs(ms_per_unit * value) < maxintfloat(Float64) || config_error(
+    # In floating point: an integer value times the unit could wrap.
+    span = Float64(value)
+    abs(ms_per_unit * span) < maxintfloat(Float64) || config_error(
         "[CONFIG] $name = $value $unit is beyond the millisecond grid: a duration is below 2⁵³ ms ($bound).",
     )
-    return Float64(value)
+    return span
 end
 
 """
@@ -767,7 +792,7 @@ function mission_span_days(cfg::AbstractDict)
     )
     span_sec = mission_wall_seconds(cfg) * speed_up
     abs(1000 * span_sec) < maxintfloat(Float64) || config_error(
-        "[CONFIG] simulation.mission_wall_seconds × simulation.speed_up = $span_sec s of mission time is beyond the millisecond grid: a mission spans less than 2⁵³ ms (1.0·10⁸ days).",
+        "[CONFIG] simulation.mission_wall_seconds × simulation.speed_up = $span_sec s of mission time is beyond the millisecond grid: a mission spans less than 2⁵³ ms (1.04·10⁸ days).",
     )
     return span_sec / 86_400.0
 end
@@ -1526,10 +1551,11 @@ end
     payload_row_time(origin::DateTime, sample_rate::Real, row::Integer) -> DateTime
 
 The mission instant of payload row `row`: `origin + (row − 1) / sample_rate`
-on the millisecond grid.
+on the millisecond grid. The offset is taken in floating point: as an
+integer, a thousand times the row wraps from 9.2·10¹⁵ rows on.
 """
 payload_row_time(origin::DateTime, sample_rate::Real, row::Integer) =
-    origin + Millisecond(round(Int, 1000 * (row - 1) / sample_rate))
+    origin + Millisecond(round(Int, 1000.0 * (row - 1) / sample_rate))
 
 """
     payload_time_row(origin::DateTime, sample_rate::Real, t::DateTime) -> Int
@@ -1994,18 +2020,29 @@ const ContactsSettings = NamedTuple{
 
 Coerces a config value to `DateTime`: TOML local datetimes and dates arrive
 already parsed, strings are read as ISO-8601; anything else is rejected
-with a `[CONFIG]` error naming `name`.
+with a `[CONFIG]` error naming `name`. So is an instant outside the years
+0000 to 9999, which a string can hold: the spans of the configuration, each
+below 2⁵³ ms, are added to these instants, and the sum stays within the
+range of `DateTime` for them.
 """
 function parsed_datetime(v, name::String)
-    v isa DateTime && return v
-    v isa Date && return DateTime(v)
-    v isa AbstractString ||
-        config_error("[CONFIG] $name must be an ISO-8601 datetime (got $(repr(v))).")
-    try
-        return DateTime(v)
-    catch
-        config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
+    instant = if v isa DateTime
+        v
+    elseif v isa Date
+        DateTime(v)
+    else
+        v isa AbstractString || config_error(
+            "[CONFIG] $name must be an ISO-8601 datetime (got $(repr(v))).",
+        )
+        try
+            DateTime(v)
+        catch
+            config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
+        end
     end
+    0 <= Dates.year(instant) <= 9999 ||
+        config_error("[CONFIG] $name = $instant lies outside the years 0000 to 9999.")
+    return instant
 end
 
 """
