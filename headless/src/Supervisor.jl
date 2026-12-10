@@ -216,12 +216,14 @@ Adds `external_data_path`, `external_data_rows`, `external_data_sha256`,
 `declared_sample_rate`, and `external_data_columns` (the names of the
 payload columns, `["Amplitude"]` when `physics.external_data_columns` is
 empty) to `cfg["provenance"]`, and logs whether the input covers
-`needed_days`. The rows are those under the header as the parser counts
+`needed_days`, the days of payload from the payload origin on: the initial
+downtime and the mission. The rows are those under the header as the parser counts
 them ([`TelemetryCore.csv_row_count`](@ref)), the rows the reader ingests:
 an empty line is none, and a line may end in a carriage return alone. Row
 count and SHA-256 are computed before any directory exists: exhaustion is
 reported at startup, and the snapshot pins the input by its bytes alone. A
-file the parser cannot count is a `[CONFIG]` error.
+file the parser cannot count is a `[CONFIG]` error that names
+`physics.external_data_path`.
 """
 function stamp_external_provenance!(
     cfg::AbstractDict,
@@ -235,15 +237,15 @@ function stamp_external_provenance!(
     catch e
         TelemetryCore.file_fault(e) || rethrow()
         TelemetryCore.config_error(
-            "[CONFIG] Failed to parse external data CSV at $resolved: $(first(split(sprint(showerror, e), '\n')))",
+            "[CONFIG] physics.external_data_path cannot be read as a table ($resolved): $(first(split(sprint(showerror, e), '\n')))",
         )
     end
     digest = open(io -> bytes2hex(sha256(io)), resolved)
     covered_days = rows / physics.sample_rate / 86_400.0
     if covered_days + 1e-9 < needed_days
-        @warn "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) of $(round(needed_days, digits=2)) mission days at the declared $(physics.sample_rate) Hz — the stream zero-pads from day $(round(covered_days, digits=2)) on."
+        @warn "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) of the $(round(needed_days, digits=2)) days of payload the run needs (initial downtime and mission) at the declared $(physics.sample_rate) Hz: the stream is padded with zeros from $(round(covered_days, digits=2)) days after the payload origin on."
     else
-        @info "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) mission days (mission needs $(round(needed_days, digits=2)))."
+        @info "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) days of payload at the declared $(physics.sample_rate) Hz (the run needs $(round(needed_days, digits=2)), initial downtime and mission)."
     end
     merge!(
         get!(Dict{String,Any}, cfg, "provenance"),
@@ -1191,11 +1193,12 @@ The sentinels [`complete_run`](@ref) leaves: `RUN_COMPLETE` when the
 mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
 `RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. Returns
 `:settled`. A settlement never removes the other terminal sentinel: when
-that one stands, a supervisor ended meanwhile, which a settlement of a live
-run allows (a forced one, or one of a run that was silent for the idle time
+that one stands, it appeared while the directory was settled, as the
+supervisor of a live run leaves it, and a settlement of a live run is
+possible (a forced one, or one of a run that was silent for the idle time
 and whose owner the caller cannot see: another host, another process
-namespace, a sentinel of an earlier release), and the settlement withdraws
-its own and returns `:withdrawn`. With [`finish_supervised!`](@ref) this
+namespace, a sentinel of an earlier release); the settlement cannot tell who
+left it, withdraws its own and returns `:withdrawn`. With [`finish_supervised!`](@ref) this
 leaves the supervisor's sentinel alone in whatever order the two finalizers
 interleave. A settlement acts only while `RUN_ACTIVE` does not name a
 process other than the one that wrote `record`, the owner record the
@@ -1524,7 +1527,7 @@ function complete_run(
         end
         # A settlement that left the directory to another process has said so.
         if outcome === :withdrawn
-            @warn "[RUN] The supervisor of this run ended while the directory was settled: its terminal sentinel stands, and the settlement has withdrawn its own."
+            @warn "[RUN] The other terminal sentinel appeared while the directory was settled, as a rule left by the supervisor of this run: that sentinel stands, and the settlement has withdrawn its own."
         elseif outcome === :settled && ended
             @info "[RUN] Settled as RUN_COMPLETE."
         elseif outcome === :settled
@@ -1534,6 +1537,65 @@ function complete_run(
         end
     end
     return run_dir
+end
+
+"""
+    COMPLETE_RUN_USAGE
+
+The usage line of `scripts/postprocessing/complete_run.jl`, which
+[`complete_run_command`](@ref) prints for a wrong call.
+"""
+const COMPLETE_RUN_USAGE = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
+
+"""
+    complete_run_command(args; out = stdout, err = stderr,
+                         idle_sec = STRANDED_IDLE_SEC, orig_stdout = stdout,
+                         data_root = TelemetryCore.DATA_ROOT[]) -> Int
+
+The command-line form of [`complete_run`](@ref), as
+`scripts/postprocessing/complete_run.jl` calls it with `ARGS`: one run ID and
+the optional `--force`, which skips the tests for a living owner and for
+recent writes under the run directory. Returns the exit status of the
+script: 0 when a terminal sentinel stands in the run directory on return,
+with the directory named on `out`; 2 when none does, the settlement having
+left the directory to another process that took it meanwhile, with that said
+on `err`; 1, with the usage line on `err`, for a call without exactly one run
+ID or with an option it does not know, before anything is read. A settlement
+that is refused or fails throws the error of `complete_run`, which ends the
+script with status 1 as well. `idle_sec`, `orig_stdout` and `data_root` are
+passed on to `complete_run`; `force` comes from the arguments alone and is
+no keyword of this function.
+"""
+function complete_run_command(
+    args::AbstractVector{<:AbstractString};
+    out::IO = stdout,
+    err::IO = stderr,
+    idle_sec::Real = STRANDED_IDLE_SEC,
+    orig_stdout::IO = stdout,
+    data_root::AbstractString = TelemetryCore.DATA_ROOT[],
+)
+    positional = filter(a -> !startswith(a, "--"), args)
+    unknown = filter(a -> startswith(a, "--") && a != "--force", args)
+    if length(positional) != 1 || !isempty(unknown)
+        isempty(unknown) || println(err, "Unknown option: ", join(unknown, ", "))
+        println(err, COMPLETE_RUN_USAGE)
+        return 1
+    end
+    run_dir = complete_run(
+        only(positional);
+        force = "--force" in args,
+        idle_sec = idle_sec,
+        orig_stdout = orig_stdout,
+        data_root = data_root,
+    )
+    standing =
+        filter(name -> isfile(joinpath(run_dir, name)), ("RUN_COMPLETE", "RUN_ABORTED"))
+    if isempty(standing)
+        println(err, "Run not settled, another process holds the directory: ", run_dir)
+        return 2
+    end
+    println(out, "Run settled: ", run_dir)
+    return 0
 end
 
 # --- Mission ---
@@ -1633,7 +1695,8 @@ function print_banner(io::IO, plan::MissionPlan, run_dir::String)
 end
 
 """
-    execute_mission!(plan, run_dir, orig_stdout; figures = true, owner = owner_record())
+    execute_mission!(plan, run_dir, orig_stdout; figures = true, owner = owner_record(),
+                     payload = build_instrument(plan.physics, plan.payload_origin, plan.markers))
 
 The mission proper inside an existing run directory: fresh component logs,
 the sequential pre-population of the onboard buffer, the mission phase on
@@ -1646,7 +1709,11 @@ persisted anchor, and the cooperative component tasks driven on this thread
 `receiver_alive`. Writes the supervisor's record into `RUN_POSTPROCESSING`
 at the end of the mission phase ([`reclaim_run!`](@ref)); the other
 lifecycle sentinels belong to [`run_mission`](@ref), its caller. `owner` is
-the record that caller wrote into `RUN_ACTIVE`.
+the record that caller wrote into `RUN_ACTIVE`, and `payload` the payload
+instrument it built before the directory existed, at the payload origin and
+not yet pre-populated: an instrument on another origin or sampling grid than
+the plan's, or one already advanced, is an `ArgumentError` before anything is
+written.
 """
 function execute_mission!(
     plan::MissionPlan,
@@ -1654,7 +1721,24 @@ function execute_mission!(
     orig_stdout::IO;
     figures::Bool = true,
     owner::AbstractString = owner_record(),
+    payload::VirtualInstrument.InstrumentState = build_instrument(
+        plan.physics,
+        plan.payload_origin,
+        plan.markers,
+    ),
 )
+    # The hole feed and the markers take the grid of the plan: the instrument
+    # stands on it, at the payload origin.
+    (
+        payload.origin == plan.payload_origin &&
+        payload.last_t == plan.payload_origin &&
+        payload.sample_rate == plan.physics.sample_rate &&
+        payload.segment_duration_sec == plan.physics.segment_duration_sec
+    ) || throw(
+        ArgumentError(
+            "[RUN] The payload instrument (origin $(payload.origin), content instant $(payload.last_t), $(payload.sample_rate) Hz, segments of $(payload.segment_duration_sec) s) is not that of the plan at its payload origin ($(plan.payload_origin), $(plan.physics.sample_rate) Hz, segments of $(plan.physics.segment_duration_sec) s).",
+        ),
+    )
     emitter_log = joinpath(run_dir, "emitter.log")
     receiver_log = joinpath(run_dir, "receiver.log")
     write(emitter_log, "")
@@ -1680,7 +1764,7 @@ function execute_mission!(
     )
     instrument, pending_segments = with_logger(emitter_logger) do
         Emitter.pre_populate(
-            build_instrument(physics, plan.payload_origin, plan.markers),
+            payload,
             plan.start_sim,
             run_dir;
             batch_size = physics.batch_size,
@@ -1762,7 +1846,9 @@ end
                 figures = true, data_root = TelemetryCore.DATA_ROOT[]) -> String
 
 The headless pipeline end to end: [`mission_plan`](@ref) (validation,
-storage gate, models, provenance), the run directory
+storage gate, models, provenance), the payload instrument
+([`build_instrument`](@ref): an external series is read here, and one the
+reader refuses stops the run before any directory exists), the run directory
 `<data_root>/runs/<run_id>` with its configuration snapshot, and
 [`execute_mission!`](@ref) under [`with_supervisor_log`](@ref). Returns the
 run directory. `figures = false` skips every figure stage and the
@@ -1793,6 +1879,10 @@ function run_mission(
                 "[CONFIG] post_processing.hdf5_export = true needs the HDF5 package loaded (using HDF5); DeepSpaceTelemetry loads it.",
             ),
         )
+    # The payload is read before any directory exists: a series the reader
+    # refuses (a column that is no number, a value beyond Float32) stops the
+    # run as a configuration error and leaves nothing behind.
+    payload = build_instrument(plan.physics, plan.payload_origin, plan.markers)
     run_dir = TelemetryCore.setup_run_dir(
         plan.run_id;
         cfg = plan.cfg,
@@ -1805,7 +1895,14 @@ function run_mission(
     completed = false
     try
         with_supervisor_log(run_dir, plan.retention.log_rotate_bytes) do
-            execute_mission!(plan, run_dir, orig_stdout; figures = figures, owner = record)
+            execute_mission!(
+                plan,
+                run_dir,
+                orig_stdout;
+                figures = figures,
+                owner = record,
+                payload = payload,
+            )
         end
         completed = true
     finally

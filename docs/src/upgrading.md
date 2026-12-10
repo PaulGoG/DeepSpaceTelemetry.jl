@@ -19,6 +19,88 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.6.1 to 3.6.2
+
+The configuration schema and the scripts are unchanged, and so are the run
+products of the twelve shipped scenarios. The run-directory contract gains
+one form: an instant outside the years 0000 to 9999 is written to a table
+with its whole year, and a sign before the year 0000. A consumer that parses
+a year of four digits meets it only in a run whose record, or one of whose
+gaps or label spans, reaches such an instant.
+Configurations and inputs that 3.6.1 stopped on with an error of the
+runtime, or took otherwise than they were written, are refused with a
+`[CONFIG]` error that names the key; a value of an external series beyond
+the range of `Float32` is refused with its file, column and row.
+
+| 3.6.1 | 3.6.2 |
+|---|---|
+| a duration of 2⁶³ ms or more ends in an `InexactError`: the mission span, the initial downtime and the grace time in the validation; an event's onset, duration or recovery in the mission plan; the look-back and the delivery requirement in the metrology tables, after the run; a range whose round-trip light time is infinite in the receiver. Between 2⁵³ and 2⁶³ ms the value is taken as Float64 holds it, in steps of 2 ms or more | refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s), as contact durations since 3.6.1 |
+| a recorder capacity of 2⁶³ batches or more, or a log rotation size of 2⁶³ bytes or more, ends in an `InexactError`; between 2⁵³ and 2⁶³ the value is taken (`retention.log_rotate_mb = 1.0e10`) | refused by its key from 2⁵³ batches, or bytes, on |
+| an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
+| a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
+| a contact pass, a schedule row, a low-latency period or a triggered period of half a millisecond or less is a window of no length | refused by its key |
+| an instant outside the years 0000 to 9999 is written to a table by the last four digits of its year: the end of a generation gap of 7·10⁷ h, in the year 10 020, as `0020-07-25T10:00:00.0` in `events_tx.csv`, from which `masks/gaps.csv` is rebuilt without a row for the gap; a `[[labels]]` span that ends in the year 287 233 (row 3.6·10¹³ at 4 Hz) with the year 7233 in `label_spans.csv` | written with its whole year, and a sign before the year 0000 (`10020-07-25T10:00:00.0`); `TelemetryCore.read_table` reads it back; repeat where a consumer reads that instant |
+| from row 9.2·10¹⁵ on the instant of a `[[labels]]` row wraps | refused where the end of its span, the instant of the row after it, lies 2⁵³ ms or more after the payload origin |
+| the row of a marker 2⁶³ payload rows from the payload origin ends in an `InexactError` | refused from 2⁵³ rows on |
+| at sample rates of about 10⁶ Hz and more, the label-span table of a run with a pass or a low-latency period that ends near 2⁵³ ms ends in an `InexactError` (from about 3·10⁵ Hz after a long initial downtime, or for an event whose onset, blackout and recovery each lie near that bound) | the instants are clipped to the mission record first; the rows are the same |
+| an instant given as a string may lie in any year; near the end of the range of `DateTime` the mission ends before it starts, and a year of nine digits can come back as one of four | refused outside the years 0000 to 9999, and where the year is written with a sign or with more than four digits |
+| `packet_loss.max_retries` near the end of the integer range, or a run of about 1.5·10⁹ batches or more, passes a storage budget on a product that wrapped | estimated, and refused over the budget |
+| an external series in UTF-16 or UTF-32 passes the validation under the default column list and stops the run before its start with "Symbol name may not contain \0" | refused by the validation as not UTF-8 text |
+| a UTF-8 series with a NUL character in the first cell of its first data row is read, where that column is not ingested | refused as not UTF-8 text: the encoding is judged by a NUL in the header row or in that cell |
+| a finite value of an external series that rounds to an infinite `Float32` (beyond 3.4028235·10³⁸ in magnitude) enters the payload as an infinite sample | refused with its column and data row; repeat |
+| a series whose column holds no numbers stops the run after its directory is made, which is left with `RUN_ABORTED` | the run stops before any directory exists, as for every other refusal of the configuration |
+| `VirtualInstrument.read_external_series` returns a column twice for a name listed twice | refused, as by the configuration |
+| the log says that an external series covers so many "mission days", counted from the payload origin | "days of payload", from the payload origin |
+| a gap in generation whose end lies 2⁶³ payload rows or more after the payload origin (2.4·10⁹ h at 1.1·10⁶ Hz) passes the validation, and the run stops at its start with an `InexactError`, its directory left with `RUN_ABORTED` | refused by the validation where the emitter can reach the gap: it starts no later than one segment after the end of the mission or after the end of an earlier gap in reach. A gap out of reach is taken, and the run completes |
+| a mission span that rounds to 0 ms passes the validation, and the run stops with a `[CLOCK]` error after its directory exists | refused by the validation |
+| under the daily generator a `telemetry.session_duration_hours` of half a second or less is a daily window of no length, where neither the seasonal extension nor an exception gives it one | the same, with a warning |
+| a `contacts.season_period_days` below about 10⁻³⁰⁵ days, with a seasonal extension under the daily generator, ends in a `DomainError` in the validation when the mission lies far enough from the peak day, and is accepted otherwise | refused by the validation where the seasonal phase overflows on some day of a year; the snapshot of a finished run is read as it ran |
+| an integer literal beyond the range of Float64 passes a key that must be finite (`telemetry.sigmoid_steepness`) | refused by its key |
+| the payload of more than 1024 listed columns at the largest run the estimate counts enters the disk estimate as a negative size | estimated |
+| `Metrology.alert_latency_table` walks every step of the look-back asked, 2·10⁶ steps for 10⁵ h over batches of 3 min | walks as far as the record reaches; the table is the same |
+
+A run made from an external series with a finite value beyond the range of
+`Float32` holds infinite samples at those rows and should be repeated from a
+corrected series. A run of 3.6.1 or earlier holds wrong years in its tables
+where its snapshot gives a payload origin before the year 0000, or a mission
+end, the end of a generation gap or the end of a `[[labels]]` span after the
+year 9999; the tables themselves show a year of four digits and no sign
+(`events_tx.csv`, `holes.csv`, `label_spans.csv`, and for a record that
+leaves those years every table). Where the instant is the end of a
+generation gap, `masks/gaps.csv` lacks the gap. Such a run should be
+repeated.
+
+The bounds on durations, counts, integers and the years of an instant are
+enforced by the functions that read a configuration, and the snapshot of a
+finished run is read by the same functions. A run directory of 3.6.1 or
+earlier whose `config_snapshot.toml` holds a value that 3.6.2 refuses there
+(a duration of 2⁵³ ms or more, a contact window that rounds to 0 ms, a
+recorder of 2⁵³ batches or more) is therefore read with the same `[CONFIG]`
+error by whatever needs that value. The settlement of a stranded run
+(`complete_run`) and every entry of the post-processing read the settings
+of `[simulation]`, `[physics]`, `[post_processing]`, `[ground]` and
+`[retention]` before anything else: where the snapshot holds a refused
+value in one of them (a mission span, an initial downtime, a batch span, a
+grace time, a look-back or a delivery requirement of 2⁵³ ms or more, a
+rotation size of 2⁵³ bytes or more, a mission epoch outside the years 0000
+to 9999 or with a year written with a sign or more than four digits), the
+directory
+is not settled and not post-processed by 3.6.2 at all, whether or not a
+stage uses the value; 3.6.1 took the durations and the size up to 2⁶³. A
+refused value elsewhere fails the stage that needs it: for a pass of half a
+millisecond or less the delivery table fails as one stage of the
+post-processing, with the error in `supervisor.log`, `complete_run` still
+settles the directory, and the run adapter opens it. Such a directory is
+settled and post-processed with the release that wrote it. The bounds on the rows of a batch, on label and marker rows and
+on the row of the end of a gap in generation, and the refusals of a mission
+that rounds to nothing and of a season period without a finite phase,
+belong to the validation of a live configuration and are not applied to a
+snapshot: a label span of a snapshot is written as it is computed, with its
+whole year where it ends after the year 9999. Where the instant of a row
+leaves the range of the clock (about row 3.7·10¹⁶ at 4 Hz) the table is not
+written right: its computation ends in an `InexactError` or, in a narrow
+band below that, wraps. No shipped scenario holds any of these values.
+
 ## From 3.6.0 to 3.6.1
 
 The run-directory contract, the configuration schema and the arguments of

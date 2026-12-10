@@ -99,11 +99,12 @@ repeated and names the columns that have none, each cell as
 [`csv_column_name`](@ref) compares it. A column without a name gives an empty
 string, a file without rows an empty vector. The delimiter is detected, empty
 lines before the header are passed over, and quoted names, line ends and a
-byte-order mark are read as in the table itself: the header judged is the
-header the table is read by. Malformed quoting in that row is a
-`CSV.ParseError`, and the callers report it with the other faults of the file
+UTF-8 byte-order mark are read as in the table itself: the header judged is
+the header the table is read by. Malformed quoting in that row is a
+`CSV.ParseError`. A file in UTF-16 or UTF-32 ([`wide_encoding`](@ref)) is an
+`ArgumentError`. The callers report both with the other faults of the file
 ([`file_fault`](@ref)). The parser indexes the rows of the whole file for
-this read, about 17 bytes a row.
+each read, about 17 bytes a row.
 """
 function csv_header(path::AbstractString)
     row = CSV.read(
@@ -117,7 +118,47 @@ function csv_header(path::AbstractString)
         on_error = :error,
     )
     isempty(row) && return String[]
+    wide_encoding(path) && throw(
+        ArgumentError(
+            "the first rows hold NUL characters or a UTF-16 byte-order mark: the file is not UTF-8 text",
+        ),
+    )
     return String[csv_column_name(coalesce(cell, "")) for cell in row[1, :]]
+end
+
+"""
+    wide_encoding(path::AbstractString) -> Bool
+
+Whether a CSV file is in UTF-16 or UTF-32, judged by its first two rows as
+the parser reads them, as text. Such a file reads as UTF-8 text with a NUL
+character beside every ASCII character it holds: the header row holds one
+wherever it holds a delimiter or an ASCII letter, and the line end of the
+header leaves one at the head of the second row (little-endian) or at the
+end of the first (big-endian). A byte-order mark opens the first cell with
+the bytes `FF FE` or `FE FF`. The test is therefore a NUL in the header row,
+a NUL in the first cell of the second row, or a mark; a NUL in another cell
+of a UTF-8 file, in a column of text, is none of these. The rows are read
+after decompression, as the table is, and without the test of their length.
+The test is a heuristic on what the parser makes of the bytes. A line end
+gives such a file away whatever its text; what the test does not recognise is
+a header alone, without a mark, a line end, a delimiter or an ASCII
+character, a file without a data row.
+"""
+function wide_encoding(path::AbstractString)
+    rows = CSV.read(
+        path,
+        DataFrame;
+        header = false,
+        limit = 2,
+        types = String,
+        stringtype = String,
+        on_error = :collect,
+    )
+    isempty(rows) && return false
+    mark = first(codeunits(coalesce(rows[1, 1], "")), 2)
+    (mark == [0xff, 0xfe] || mark == [0xfe, 0xff]) && return true
+    any(cell -> !ismissing(cell) && '\0' in cell, rows[1, :]) && return true
+    return size(rows, 1) >= 2 && '\0' in coalesce(rows[2, 1], "")
 end
 
 """
@@ -225,26 +266,65 @@ read_mask_timeline(run_dir::String) = read_table(mask_timeline_path(run_dir); nt
 Coerces a config value to `Float64`, aborting with a `[CONFIG]` error naming
 the key when the TOML value is not numeric (e.g. a quoted `"3600"`). With
 `finite`, an infinite value is refused as well (TOML reads `inf` as a
-float): the keys whose value is converted to an instant, a period or a count
-set it, since the conversion to an integer fails on one. A `NaN` passes: it
-fails the bounds of the keys that have them.
+float, and an integer literal beyond the range of Float64 becomes one): the
+keys whose value is converted to an instant, a period or a count set it,
+since the conversion to an integer fails on one. A `NaN` passes: it fails
+the bounds of the keys that have them.
 """
 function checked_number(v, name::String; finite::Bool = false)
     (v isa Real && !(v isa Bool)) ||
         config_error("[CONFIG] $name must be a number (got $(repr(v))).")
-    (finite && isinf(v)) && config_error("[CONFIG] $name must be finite (got $(repr(v))).")
-    return Float64(v)::Float64
+    # Judged after the conversion: an integer literal beyond the range of
+    # Float64 is finite as it is read and infinite as a Float64.
+    value = Float64(v)::Float64
+    (finite && isinf(value)) &&
+        config_error("[CONFIG] $name must be finite (got $(repr(v))).")
+    return value
+end
+
+"""
+    checked_span(value::Real, unit::Symbol, name::String) -> Float64
+
+`value`, a span of mission time in the unit `:h`, `:days` or `:s`, when it
+lies on the millisecond grid: below 2⁵³ ms in magnitude, beyond which
+Float64 no longer counts the milliseconds. A longer span is a `[CONFIG]`
+error that names `name`, the configuration key or the file cell it comes
+from, with the bound in that unit. Every key whose value becomes an instant
+or a period of the mission clock passes through it; a span that is the
+product of two keys (the mission span in wall mode, the span of a batch, the
+round-trip light time) is held to the same limit where the product is
+formed. No later conversion to a count of milliseconds then meets a number
+it cannot hold. A `NaN` is refused as well; the callers apply their own
+bounds first, which a `NaN` fails.
+"""
+function checked_span(value::Real, unit::Symbol, name::String)
+    ms_per_unit, bound =
+        unit === :h ? (MS_PER_HOUR, "2.5·10⁹ h") :
+        unit === :days ? (MS_PER_DAY, "1.04·10⁸ days") :
+        unit === :s ? (1000, "9.0·10¹² s") :
+        throw(ArgumentError("unit must be :h, :days or :s (got $(repr(unit)))."))
+    # In floating point: an integer value times the unit could wrap.
+    span = Float64(value)
+    abs(ms_per_unit * span) < maxintfloat(Float64) || config_error(
+        "[CONFIG] $name = $value $unit is beyond the millisecond grid: a duration is below 2⁵³ ms ($bound).",
+    )
+    return span
 end
 
 """
     checked_integer(v, name::String) -> Int
 
 Coerces a config value to `Int` with a `[CONFIG]` error naming the key on
-non-integer TOML values (strings, floats, booleans).
+non-integer TOML values (strings, floats, booleans) and on an integer beyond
+the range of `Int`, which the TOML parser returns as an `Int128` or a
+`BigInt`.
 """
 function checked_integer(v, name::String)
     (v isa Integer && !(v isa Bool)) ||
         config_error("[CONFIG] $name must be an integer (got $(repr(v))).")
+    typemin(Int) <= v <= typemax(Int) || config_error(
+        "[CONFIG] $name = $v is beyond the range of a $(Sys.WORD_SIZE)-bit integer.",
+    )
     return Int(v)::Int
 end
 
@@ -600,7 +680,8 @@ end
 """
     mission_wall_seconds(cfg::AbstractDict) -> Float64
 
-Validated wall-clock mission span `simulation.mission_wall_seconds` (> 0).
+Validated wall-clock mission span `simulation.mission_wall_seconds` (> 0,
+below 2⁵³ ms: [`checked_span`](@ref)).
 
 # Examples
 ```jldoctest
@@ -616,7 +697,7 @@ function mission_wall_seconds(cfg::AbstractDict)
     v = checked_number(raw, "simulation.mission_wall_seconds"; finite = true)
     v > 0.0 ||
         config_error("[CONFIG] simulation.mission_wall_seconds must be > 0 (got $v).")
-    return v
+    return checked_span(v, :s, "simulation.mission_wall_seconds")
 end
 
 """
@@ -653,9 +734,9 @@ end
 """
     mission_days_setting(cfg::AbstractDict) -> Float64
 
-Validated `simulation.mission_days` (> 0), the span of a mission in
-`simulation.mode = "tick"`; missing is a configuration error naming the
-mode.
+Validated `simulation.mission_days` (> 0, below 2⁵³ ms:
+[`checked_span`](@ref)), the span of a mission in `simulation.mode = "tick"`;
+missing is a configuration error naming the mode.
 """
 function mission_days_setting(cfg::AbstractDict)
     sim = get(cfg, "simulation", Dict{String,Any}())
@@ -665,7 +746,7 @@ function mission_days_setting(cfg::AbstractDict)
     )
     v = checked_number(raw, "simulation.mission_days"; finite = true)
     v > 0.0 || config_error("[CONFIG] simulation.mission_days must be > 0 (got $v).")
-    return v
+    return checked_span(v, :days, "simulation.mission_days")
 end
 
 """
@@ -708,7 +789,8 @@ end
     mission_span_days(cfg::AbstractDict) -> Float64
 
 The mission span in days in either mode: `mission_wall_seconds × speed_up /
-86 400` in wall mode, `mission_days` in tick mode.
+86 400` in wall mode, `mission_days` in tick mode. A span of 2⁵³ ms of mission
+time or more, which the mission clock does not count, is a `[CONFIG]` error.
 """
 function mission_span_days(cfg::AbstractDict)
     simulation_mode(cfg) == "tick" && return mission_days_setting(cfg)
@@ -718,7 +800,11 @@ function mission_span_days(cfg::AbstractDict)
         "simulation.speed_up";
         finite = true,
     )
-    return mission_wall_seconds(cfg) * speed_up / 86_400.0
+    span_sec = mission_wall_seconds(cfg) * speed_up
+    abs(1000 * span_sec) < maxintfloat(Float64) || config_error(
+        "[CONFIG] simulation.mission_wall_seconds × simulation.speed_up = $span_sec s of mission time is beyond the millisecond grid: a mission spans less than 2⁵³ ms (1.04·10⁸ days).",
+    )
+    return span_sec / 86_400.0
 end
 
 """
@@ -728,8 +814,8 @@ Validated `[simulation]` scalars: `mode` ([`simulation_mode`](@ref)),
 `start_sim_time` ([`mission_epoch`](@ref)), `mission_days`, the span in
 either mode ([`mission_span_days`](@ref)), `speed_up > 0` and
 `mission_wall_seconds` in wall mode (`NaN` in tick mode, where they have no
-value), `initial_downtime_days ≥ 0` (default 0), and the integer `rng_seed`
-(default 0).
+value), `initial_downtime_days ≥ 0` (default 0, below 2⁵³ ms), and the
+integer `rng_seed` (default 0).
 """
 function simulation_settings(cfg::AbstractDict)
     sim = get(cfg, "simulation", Dict{String,Any}())
@@ -753,9 +839,8 @@ function simulation_settings(cfg::AbstractDict)
     downtime >= 0.0 || config_error(
         "[CONFIG] simulation.initial_downtime_days must be ≥ 0 (got $downtime).",
     )
-    seed = get(sim, "rng_seed", 0)
-    (seed isa Integer && !(seed isa Bool)) ||
-        config_error("[CONFIG] simulation.rng_seed must be an integer (got $(repr(seed))).")
+    checked_span(downtime, :days, "simulation.initial_downtime_days")
+    seed = checked_integer(get(sim, "rng_seed", 0), "simulation.rng_seed")
     return (
         mode = mode,
         start_sim_time = mission_epoch(cfg),
@@ -763,7 +848,7 @@ function simulation_settings(cfg::AbstractDict)
         speed_up = Float64(speed_up),
         mission_wall_seconds = wall ? mission_wall_seconds(cfg) : NaN,
         initial_downtime_days = Float64(downtime),
-        rng_seed = Int(seed),
+        rng_seed = seed,
     )
 end
 
@@ -779,7 +864,8 @@ daily windows do not overlap), `bandwidth_profile::String` (one
 of [`BANDWIDTH_PROFILES`](@ref)), `sigmoid_steepness`, `gaussian_sigma`,
 `max_batches_per_hour`, `max_inflight_batches::Int`, `min_link_factor`, and
 `range_million_km ≥ 0` (spacecraft–Earth range; `0` disables the light-time
-delay) with the derived `round_trip_light_time_sec = 2 · range / c`.
+delay) with the derived `round_trip_light_time_sec = 2 · range / c`, which
+lies below 2⁵³ ms.
 
 The link capacity is given either as `max_batches_per_hour` or as the rate
 pair `downlink_kbps` and `onboard_data_rate_kbps` (both > 0); the two forms
@@ -921,6 +1007,10 @@ function telemetry_settings(cfg::AbstractDict)
     range_million_km >= 0.0 || config_error(
         "[CONFIG] telemetry.range_million_km must be ≥ 0 (got $range_million_km).",
     )
+    round_trip_sec = 2 * range_million_km * 1e9 / C_LIGHT
+    1000 * round_trip_sec < maxintfloat(Float64) || config_error(
+        "[CONFIG] telemetry.range_million_km = $range_million_km gives a round-trip light time of $round_trip_sec s, beyond the millisecond grid: a delay is below 2⁵³ ms (9.0·10¹² s).",
+    )
     return (
         session_start = session_start,
         session_duration = Second(round(Int, session_hours * 3600)),
@@ -934,7 +1024,7 @@ function telemetry_settings(cfg::AbstractDict)
         max_inflight_batches = max_inflight,
         min_link_factor = min_link_factor,
         range_million_km = range_million_km,
-        round_trip_light_time_sec = 2 * range_million_km * 1e9 / C_LIGHT,
+        round_trip_light_time_sec = round_trip_sec,
     )
 end
 
@@ -1123,7 +1213,8 @@ Validated `[physics]` parameters: `data_source` (`"synthetic"` or
 against the package root), `external_data_columns`, `sample_rate > 0`,
 `segment_duration_sec > 0` and a whole number of milliseconds (the
 resolution of the content clock), and `batch_size ≥ 1`, with at least one
-sample per segment. The four core keys are required.
+sample per segment. A batch spans less than 2⁵³ ms. The four core keys are
+required.
 
 `external_data_columns` lists unique, non-empty column names of the
 external file, ingested in that order, and is rejected with the synthetic
@@ -1161,6 +1252,11 @@ function physics_settings(cfg::AbstractDict)
     n_samples = sample_rate * segment_duration
     n_samples >= 1.0 || config_error(
         "[CONFIG] sample_rate × segment_duration_sec = $n_samples < 1: a segment must hold at least one sample.",
+    )
+    # The span of a batch on the mission clock is counted in milliseconds.
+    batch_span_sec = batch_size * segment_duration
+    abs(1000 * batch_span_sec) < maxintfloat(Float64) || config_error(
+        "[CONFIG] physics.batch_size × physics.segment_duration_sec = $batch_span_sec s is beyond the millisecond grid: a batch spans less than 2⁵³ ms (9.0·10¹² s).",
     )
     data_source =
         checked_string(required_value(phy, "physics", "data_source"), "physics.data_source")
@@ -1224,7 +1320,9 @@ EventMarker(time::DateTime, label::String) = EventMarker(time, label, 0.0, 0.0, 
 Validated `[[events.markers]]` entries sorted by time: `time` (datetime,
 required), `label` (default `marker <i>`), `low_latency_after_hours ≥ 0`,
 `low_latency_duration_hours ≥ 0`, and `low_latency_capacity_fraction ∈
-(0, 1]` when given. Labels must be unique. A malformed marker raises a
+(0, 1]` when given. A triggered period lasts at least 1 ms, rounded to the
+millisecond; its duration and its delay lie below 2⁵³ ms
+([`hours_period`](@ref)). Labels must be unique. A malformed marker raises a
 `[CONFIG]` error.
 """
 function event_marker_settings(cfg::AbstractDict)
@@ -1244,7 +1342,11 @@ function event_marker_settings(cfg::AbstractDict)
         )
         # A duration beyond the millisecond grid is refused here, where the
         # entry is known by its index.
-        hours_period(duration, "events.markers[$i].low_latency_duration_hours")
+        hours_period(
+            duration,
+            "events.markers[$i].low_latency_duration_hours";
+            positive = duration > 0.0,
+        )
         # The delay places the triggered period; without one it is not read.
         after = checked_number(
             get(e, "low_latency_after_hours", 0.0),
@@ -1380,7 +1482,8 @@ end
 
 Validated `[post_processing]` section: `generate_mask_timeline` (default
 `true`), `alert_lookback_hours > 0`
-(72), `delivery_requirement_hours > 0` (24), `hdf5_export` (`false`),
+(72), `delivery_requirement_hours > 0` (24), both below 2⁵³ ms, `hdf5_export`
+(`false`),
 `session_figures` (`true`, the per-contact session figures),
 `session_figures_max ≥ 0` (0; the cap on their number, 0 for no cap), and
 `figures`, a `NamedTuple` of booleans keyed by the flags of
@@ -1404,7 +1507,7 @@ function post_processing_settings(cfg::AbstractDict)
     function positive(key, default)
         v = checked_number(get(pp, key, default), "post_processing.$key"; finite = true)
         v > 0.0 || config_error("[CONFIG] post_processing.$key must be > 0 (got $v).")
-        return v
+        return checked_span(v, :h, "post_processing.$key")
     end
     flags = map(product -> product.flag, FIGURE_PRODUCTS)
     session_figures_max = checked_integer(
@@ -1458,10 +1561,11 @@ end
     payload_row_time(origin::DateTime, sample_rate::Real, row::Integer) -> DateTime
 
 The mission instant of payload row `row`: `origin + (row − 1) / sample_rate`
-on the millisecond grid.
+on the millisecond grid. The offset is taken in floating point: as an
+integer, a thousand times the row wraps from 9.2·10¹⁵ rows on.
 """
 payload_row_time(origin::DateTime, sample_rate::Real, row::Integer) =
-    origin + Millisecond(round(Int, 1000 * (row - 1) / sample_rate))
+    origin + Millisecond(round(Int, 1000.0 * (row - 1) / sample_rate))
 
 """
     payload_time_row(origin::DateTime, sample_rate::Real, t::DateTime) -> Int
@@ -1507,6 +1611,18 @@ snapshot when present, otherwise `mission_epoch(cfg)` less
 function payload_origin(cfg::AbstractDict)
     provenance = get(cfg, "provenance", Dict{String,Any}())
     haskey(provenance, "payload_origin") && return DateTime(provenance["payload_origin"])
+    return configured_payload_origin(cfg)
+end
+
+"""
+    configured_payload_origin(cfg::AbstractDict) -> DateTime
+
+The payload origin that `simulation.start_sim_time` and
+`simulation.initial_downtime_days` give, whatever `[provenance]` holds: the
+origin a run started from this configuration has, since its plan computes it
+anew and replaces that section.
+"""
+function configured_payload_origin(cfg::AbstractDict)
     sim = simulation_settings(cfg)
     return sim.start_sim_time -
            Millisecond(max(0, round(Int, sim.initial_downtime_days * MS_PER_DAY)))
@@ -1713,7 +1829,9 @@ Validated `[[disruption.events]]` entries in file order: `type`, `label`,
 default: a capacity and loss disruption) or `"generation"` (a scheduled
 gap in data production of `duration_hours`; severity, recovery, and loss
 keys are ignored). `type = "antenna_repointing"` defaults to
-`"generation"`. A malformed event raises a `[CONFIG]` error.
+`"generation"`. The onset, the duration and, for a link event, the recovery
+lie below 2⁵³ ms ([`checked_span`](@ref)). A malformed event raises a
+`[CONFIG]` error.
 """
 function disruption_event_settings(cfg::AbstractDict)
     d = get(cfg, "disruption", Dict{String,Any}())
@@ -1729,6 +1847,7 @@ function disruption_event_settings(cfg::AbstractDict)
         start_day >= 0.0 || config_error(
             "[CONFIG] disruption.events[$i].start_day must be ≥ 0 (got $start_day).",
         )
+        checked_span(start_day, :days, "disruption.events[$i].start_day")
         duration_hours = checked_number(
             get(e, "duration_hours", 24.0),
             "disruption.events[$i].duration_hours";
@@ -1737,6 +1856,7 @@ function disruption_event_settings(cfg::AbstractDict)
         duration_hours > 0.0 || config_error(
             "[CONFIG] disruption.events[$i].duration_hours must be > 0 (got $duration_hours).",
         )
+        checked_span(duration_hours, :h, "disruption.events[$i].duration_hours")
         type =
             checked_string(get(e, "type", "link_disruption"), "disruption.events[$i].type")
         affects = checked_string(
@@ -1755,6 +1875,9 @@ function disruption_event_settings(cfg::AbstractDict)
         recovery_hours >= 0.0 || config_error(
             "[CONFIG] disruption.events[$i].recovery_hours must be ≥ 0 (got $recovery_hours).",
         )
+        # The ramp of a link event is placed on the mission clock.
+        affects == "link" &&
+            checked_span(recovery_hours, :h, "disruption.events[$i].recovery_hours")
         severity = checked_number(get(e, "severity", 1.0), "disruption.events[$i].severity")
         0.0 <= severity <= 1.0 || config_error(
             "[CONFIG] disruption.events[$i].severity = $severity outside [0, 1].",
@@ -1802,6 +1925,8 @@ one), which the emitter enforces; and `gigabit`, the physical volume when
 the link is given as a rate pair, else `NaN`. The default of 14 days is the
 autonomy without ground contact of the Definition Study Report (Colpi et al.
 2024, [doi:10.48550/arXiv.2402.07571](https://doi.org/10.48550/arXiv.2402.07571)).
+A capacity of 2⁵³ batches or more, which the count does not hold, is a
+`[CONFIG]` error.
 """
 function onboard_capacity(cfg::AbstractDict)
     section = onboard_capacity_section(cfg)
@@ -1814,10 +1939,16 @@ function onboard_capacity(cfg::AbstractDict)
     days > 0.0 || config_error("[CONFIG] $key must be > 0 (got $days).")
     physics = physics_settings(cfg)
     span_sec = physics.batch_size * physics.segment_duration_sec
+    # The capacity is enforced as a count of batches and is not placed on
+    # the mission clock.
+    produced = days * 86_400 / span_sec
+    produced < maxintfloat(Float64) || config_error(
+        "[CONFIG] $key = $days days is the production of $produced batches of $span_sec s: the recorder capacity is counted in batches, fewer than 2⁵³.",
+    )
     tel = telemetry_settings(cfg)
     return (
         days = days,
-        batches = max(1, floor(Int, days * 86_400 / span_sec)),
+        batches = max(1, floor(Int, produced)),
         gigabit = days * 86_400 * tel.onboard_data_rate_kbps / 1e6,
     )
 end
@@ -1911,18 +2042,35 @@ const ContactsSettings = NamedTuple{
 
 Coerces a config value to `DateTime`: TOML local datetimes and dates arrive
 already parsed, strings are read as ISO-8601; anything else is rejected
-with a `[CONFIG]` error naming `name`.
+with a `[CONFIG]` error naming `name`. So is an instant outside the years
+0000 to 9999, which a string can hold: the spans of the configuration, each
+below 2⁵³ ms, are added to these instants, and the sum stays within the
+range of `DateTime` for them. The year of a string is also judged as
+written: one with a sign, or of more than four digits, is refused, since a
+year of nine digits can pass the range of `DateTime` and come back as one of
+four. A year alone, or a year and a month, is read as the parser reads it.
 """
 function parsed_datetime(v, name::String)
-    v isa DateTime && return v
-    v isa Date && return DateTime(v)
-    v isa AbstractString ||
-        config_error("[CONFIG] $name must be an ISO-8601 datetime (got $(repr(v))).")
-    try
-        return DateTime(v)
-    catch
-        config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
+    instant = if v isa DateTime
+        v
+    elseif v isa Date
+        DateTime(v)
+    else
+        v isa AbstractString || config_error(
+            "[CONFIG] $name must be an ISO-8601 datetime (got $(repr(v))).",
+        )
+        try
+            DateTime(v)
+        catch
+            config_error("[CONFIG] $name is not a parseable ISO-8601 datetime: $v")
+        end
     end
+    0 <= Dates.year(instant) <= 9999 ||
+        config_error("[CONFIG] $name = $v lies outside the years 0000 to 9999.")
+    (v isa AbstractString && !occursin(r"^[0-9]{1,4}(?![0-9])", v)) && config_error(
+        "[CONFIG] $name = $v writes its year with a sign or with more than four digits: an instant lies within the years 0000 to 9999, written with four digits at most.",
+    )
+    return instant
 end
 
 """
@@ -1961,20 +2109,22 @@ function parsed_time(v, name::String)
 end
 
 """
-    hours_period(hours::Float64, name::String) -> Millisecond
+    hours_period(hours::Float64, name::String; positive::Bool = false) -> Millisecond
 
 The `Millisecond` period of a duration given in hours, rounded to the
 millisecond (contact-window and low-latency-period lengths). `name` is the
 configuration key or the file cell the duration comes from. A duration of
-2⁵³ ms or more, beyond which Float64 no longer counts the milliseconds, is a
-`[CONFIG]` error that names it.
+2⁵³ ms or more is a `[CONFIG]` error that names it ([`checked_span`](@ref)).
+With `positive`, so is a duration that rounds to 0 ms, half a millisecond or
+less: a window of that length would open and close at one instant. The
+delay of a triggered period is read without it and may round to zero.
 """
-function hours_period(hours::Float64, name::String)
-    ms = MS_PER_HOUR * hours
-    abs(ms) < maxintfloat(Float64) || config_error(
-        "[CONFIG] $name = $hours h is beyond the millisecond grid: a duration is below 2⁵³ ms (2.5·10⁹ h).",
+function hours_period(hours::Float64, name::String; positive::Bool = false)
+    period = Millisecond(round(Int, MS_PER_HOUR * checked_span(hours, :h, name)))
+    (positive && period <= Millisecond(0)) && config_error(
+        "[CONFIG] $name = $hours h rounds to 0 ms: a duration is at least 1 ms on the millisecond grid.",
     )
-    return Millisecond(round(Int, ms))
+    return period
 end
 
 """
@@ -1999,7 +2149,9 @@ gives the plain daily window.
     window, cosine-modulated over `season_period_days > 0` (default 365.25)
     and peaking at `season_peak_day_of_year ∈ [1, 366]` (default 172);
     `telemetry.session_duration_hours` plus the extension may not exceed
-    24 h.
+    24 h. The validation of a live configuration refuses a period for which
+    the seasonal phase `2π (day of year − peak) / period` is not finite on
+    some day of a year, where the daily generator applies an extension.
   - `[[contacts.passes]]` (`start` datetime, `duration_hours > 0`) or
     `schedule_csv` (columns `Start`, `DurationHours`, comma-separated, one
     pass per row and at least one; relative paths resolve against the
@@ -2017,7 +2169,9 @@ gives the plain daily window.
     Periods triggered by `[[events.markers]]`
     ([`event_marker_settings`](@ref)) are appended, labeled by the marker.
 
-Malformed entries raise a `[CONFIG]` error.
+A pass or a period lasts at least 1 ms, rounded to the millisecond, and less
+than 2⁵³ ms ([`hours_period`](@ref)). Malformed entries raise a `[CONFIG]`
+error.
 """
 function contacts_settings(cfg::AbstractDict)
     c = get(cfg, "contacts", Dict{String,Any}())
@@ -2070,7 +2224,8 @@ function contacts_settings(cfg::AbstractDict)
             passes,
             ContactWindow(
                 start,
-                start + hours_period(hours, "contacts.passes[$i].duration_hours"),
+                start +
+                hours_period(hours, "contacts.passes[$i].duration_hours"; positive = true),
             ),
         )
     end
@@ -2104,8 +2259,11 @@ function contacts_settings(cfg::AbstractDict)
                 passes,
                 ContactWindow(
                     start,
-                    start +
-                    hours_period(hours, "contacts.schedule_csv row $i DurationHours"),
+                    start + hours_period(
+                        hours,
+                        "contacts.schedule_csv row $i DurationHours";
+                        positive = true,
+                    ),
                 ),
             )
         end
@@ -2182,8 +2340,11 @@ function contacts_settings(cfg::AbstractDict)
             periods,
             ContactWindow(
                 start,
-                start +
-                hours_period(hours, "contacts.low_latency_periods[$i].duration_hours"),
+                start + hours_period(
+                    hours,
+                    "contacts.low_latency_periods[$i].duration_hours";
+                    positive = true,
+                ),
                 fraction,
                 true,
                 label,
@@ -2206,7 +2367,8 @@ function contacts_settings(cfg::AbstractDict)
                 start,
                 start + hours_period(
                     m.low_latency_duration_hours,
-                    "low_latency_duration_hours of the marker \"$(m.label)\"",
+                    "low_latency_duration_hours of the marker \"$(m.label)\"";
+                    positive = true,
                 ),
                 fraction,
                 true,

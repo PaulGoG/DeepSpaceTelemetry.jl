@@ -345,7 +345,9 @@ latency, which a backlog at the run end violates in part (late alerts are
 censored early), so the Kaplan–Meier median is an estimate, and "not
 reached" (`NaN`) is itself a result. One row per `δ` with
 `N_Alerts_All > 0`; on rows with `N_Alerts = 0` the complete-case quantiles
-are `NaN`. Empty when the run has no alert.
+are `NaN`. The grid is walked as far as the longest window any alert has
+within the record: a look-back beyond it adds no row and no work. Empty when
+the run has no alert.
 """
 function alert_latency_table(run_dir::String; lookback_hours::Float64 = 72.0)
     schedule = delivery_schedule(run_dir)
@@ -424,7 +426,9 @@ function alert_latency_table(run_dir::String; lookback_hours::Float64 = 72.0)
     fifo_km_median = Float64[]
     fifo_km_q25 = Float64[]
     fifo_km_q75 = Float64[]
-    for k in 0:steps
+    # The curves end where their windows reach before the first batch: the
+    # grid is walked as far as the longest of them, whatever the look-back.
+    for k in 0:min(steps, maximum(length, lifo_km; init = 0)-1)
         lifo_times = Float64[]
         lifo_observed = Bool[]
         fifo_times = Float64[]

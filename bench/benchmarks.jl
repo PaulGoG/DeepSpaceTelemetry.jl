@@ -96,6 +96,38 @@ suite["channel"]["disruption_factor"] =
 suite["channel"]["effective_bandwidth"] =
     @benchmarkable DeepSpaceTelemetry.ChannelEffects.effective_bandwidth($link, $t_blackout)
 
+# Completion instant of one transfer, computed once per transfer attempt: a
+# batch of 600 s of payload at 75 / 230 of the link rate (195.65 s of work at
+# full capacity), started two hours into an 8 h pass, per pass profile; and
+# the same transfer started 100 s before the end of a sine pass, which the
+# pass of the next day completes.
+suite["transfer"] = BenchmarkGroup()
+transfer_work = 600 * 75 / 230
+transfer_horizon = DateTime(2035, 2, 1)
+for profile in ("flat", "sine", "sigmoid", "gaussian")
+    profile_link = DeepSpaceTelemetry.ChannelEffects.LinkModel(
+        DeepSpaceTelemetry.TelemetryCore.VisibilityModel(
+            Dates.Time(8, 0, 0),
+            Dates.Second(8 * 3600),
+            profile,
+        ),
+    )
+    suite["transfer"][profile] =
+        @benchmarkable DeepSpaceTelemetry.ChannelEffects.transfer_completion(
+            $profile_link,
+            $(DateTime(2035, 1, 1, 10)),
+            $transfer_work,
+            $transfer_horizon,
+        )
+end
+suite["transfer"]["sine_carried"] =
+    @benchmarkable DeepSpaceTelemetry.ChannelEffects.transfer_completion(
+        $(DeepSpaceTelemetry.ChannelEffects.LinkModel(visibility)),
+        $(DateTime(2035, 1, 1, 16) - Second(100)),
+        $transfer_work,
+        $transfer_horizon,
+    )
+
 # Post-processing: exact event-log reconstruction at showcase scale, 1500
 # batches through gen/tx/ingest against 2000 profile rows.
 bench_dir = mktempdir()

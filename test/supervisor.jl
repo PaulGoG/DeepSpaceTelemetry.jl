@@ -1202,6 +1202,12 @@ end
             @test state() == [other]
             added = String(read(log_path)[(before+1):end])
             @test occursin("the settlement has withdrawn its own", added)
+            @test occursin(
+                "The other terminal sentinel appeared while the directory was settled",
+                added,
+            )
+            @test !occursin("Another process left", added)
+            @test !occursin("The supervisor of this run ended", added)
             @test !occursin("ettled as", added)
         end
         # Events inside the judgment of a settlement, placed by an idle time
@@ -2030,10 +2036,715 @@ end
             sample_rate = 1.0,
             external_data_columns = String[],
         )
-        @test_throws "[CONFIG] Failed to parse external data CSV" Supervisor.stamp_external_provenance!(
+        @test_throws "[CONFIG] physics.external_data_path cannot be read as a table ($short)" Supervisor.stamp_external_provenance!(
             Dict{String,Any}(),
             physics,
             0.0,
+        )
+    end
+end
+
+@testset "Coverage of an external series in the log" begin
+    # Eight samples three hours apart cover one day of payload.
+    mktempdir() do dir
+        path = joinpath(dir, "series.csv")
+        write(path, "Time,Amplitude\n" * join(("$(k),$(k + 5)" for k in 0:7), "\n") * "\n")
+        physics = (;
+            external_data_path = path,
+            sample_rate = 1 / 10_800,
+            external_data_columns = String[],
+        )
+        function stamped(needed_days)
+            logger = Test.TestLogger(; min_level = Logging.Info)
+            with_logger(logger) do
+                Supervisor.stamp_external_provenance!(
+                    Dict{String,Any}(),
+                    physics,
+                    needed_days,
+                )
+            end
+            return only(logger.logs)
+        end
+        # A series shorter than the run is padded with zeros.
+        record = stamped(2.0)
+        message = String(record.message)
+        @test record.level == Logging.Warn
+        @test occursin(
+            "1.0 of the 2.0 days of payload the run needs (initial downtime and mission)",
+            message,
+        )
+        @test occursin(
+            "padded with zeros from 1.0 days after the payload origin on",
+            message,
+        )
+        @test !occursin("mission days", message)
+        # A series that covers the run is reported at Info level.
+        record = stamped(0.5)
+        message = String(record.message)
+        @test record.level == Logging.Info
+        @test occursin("1.0 days of payload at the declared", message)
+        @test occursin("(the run needs 0.5, initial downtime and mission)", message)
+        @test !occursin("mission days", message)
+    end
+end
+
+@testset "Command-line form of complete_run" begin
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        run_id = "TEST_RUN_command_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        sentinel(name) = joinpath(run_dir, name)
+        state() = filter(
+            name -> isfile(sentinel(name)),
+            ["RUN_ABORTED", "RUN_ACTIVE", "RUN_COMPLETE", "RUN_POSTPROCESSING"],
+        )
+        # The sentinels of a supervisor killed during post-processing, RUN_ACTIVE
+        # without an owner record.
+        function strand!()
+            foreach(
+                name -> rm(sentinel(name); force = true),
+                ("RUN_COMPLETE", "RUN_ABORTED"),
+            )
+            write(sentinel("RUN_ACTIVE"), "")
+            write(sentinel("RUN_POSTPROCESSING"), "")
+            return nothing
+        end
+        # Status, standard output and standard error of one call.
+        function command(args; stream = devnull, kwargs...)
+            out, err = IOBuffer(), IOBuffer()
+            status = with_logger(NullLogger()) do
+                Supervisor.complete_run_command(
+                    args;
+                    out = out,
+                    err = err,
+                    orig_stdout = stream,
+                    data_root = root,
+                    kwargs...,
+                )
+            end
+            return status, String(take!(out)), String(take!(err))
+        end
+        usage = "Usage: julia scripts/postprocessing/complete_run.jl <RUN_ID> [--force]"
+
+        @test Supervisor.COMPLETE_RUN_USAGE == usage
+
+        # Wrong calls end with status 1 and the usage line, before anything is read.
+        @test command(String[]) == (1, "", usage * "\n")
+        @test command(["A", "B"]) == (1, "", usage * "\n")
+        @test command(["--force"]) == (1, "", usage * "\n")
+        @test command(["NO_SUCH_RUN", "--frce"]) ==
+              (1, "", "Unknown option: --frce\n" * usage * "\n")
+        @test command(["NO_SUCH_RUN", "--frce", "--quiet"]) ==
+              (1, "", "Unknown option: --frce, --quiet\n" * usage * "\n")
+        # A force keyword is no argument of the function: --force alone decides.
+        @test_throws MethodError Supervisor.complete_run_command(
+            [run_id];
+            force = true,
+            data_root = root,
+        )
+
+        # A directory written to a moment ago is refused without --force.
+        strand!()
+        @test_throws "was written to" command([run_id])
+        @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+
+        @test command([run_id, "--force"]) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_COMPLETE"]
+
+        # The directory is settled.
+        @test_throws "is not stranded" command([run_id, "--force"])
+
+        # The keyword arguments reach complete_run.
+        strand!()
+        @test command([run_id]; idle_sec = 0.0) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_COMPLETE"]
+
+        # A settlement that ends as RUN_ABORTED is also status 0: a heartbeat
+        # file left in the directory means the driver was killed inside the
+        # mission phase.
+        strand!()
+        touch(sentinel("emitter_alive"))
+        @test command([run_id, "--force"]) == (0, "Run settled: $run_dir\n", "")
+        @test state() == ["RUN_ABORTED"]
+        @test !isfile(sentinel("emitter_alive"))
+
+        # Status 2: another process takes the directory while the settlement
+        # post-processes.
+        strand!()
+        taken = sprint(
+            io -> TOML.print(
+                io,
+                Dict{String,Any}("host" => gethostname(), "pid" => getpid() + 1),
+            ),
+        )
+        stream = TakingStream(sentinel("RUN_ACTIVE"), taken, false)
+        @test command([run_id, "--force"]; stream = stream) ==
+              (2, "", "Run not settled, another process holds the directory: $run_dir\n")
+        @test stream.taken
+        @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+        @test read(sentinel("RUN_ACTIVE"), String) == taken
+
+        # A snapshot value that the configuration reader refuses stops the
+        # settlement before the directory is judged: the plan of the
+        # post-processing reads the retention settings. 1e10 h lie beyond the
+        # bound of a duration.
+        snapshot = sentinel("config_snapshot.toml")
+        held = TOML.parsefile(snapshot)
+        get!(Dict{String,Any}, held, "retention")["grace_hours"] = 1.0e10
+        open(io -> TOML.print(io, held), snapshot, "w")
+        strand!()
+        @test_throws "[CONFIG] retention.grace_hours = 1.0e10 h is beyond the millisecond grid" command([
+            run_id,
+            "--force",
+        ])
+        @test state() == ["RUN_ACTIVE", "RUN_POSTPROCESSING"]
+    end
+end
+
+@testset "A series the reader refuses stops the run before its directory" begin
+    # The series is read before the run directory is made: a refusal leaves
+    # the data root empty.
+    for (label, text, fragment) in (
+        ("beyond", "Amplitude\n1.0\n1e39\n", "beyond the range of Float32"),
+        ("text", "Amplitude\n1.0\nabc\n", "must be numeric"),
+    )
+        mktempdir() do root
+            mktempdir() do dir
+                series = joinpath(dir, "series.csv")
+                write(series, text)
+                scenario = joinpath(
+                    TelemetryCore.PROJECT_ROOT[],
+                    "scenarios",
+                    "deterministic_1d.toml",
+                )
+                cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+                cfg["post_processing"] =
+                    Dict{String,Any}("session_figures" => false, "state_raster" => false)
+                merge!(
+                    cfg["physics"],
+                    Dict{String,Any}(
+                        "data_source" => "external",
+                        "external_data_path" => series,
+                    ),
+                )
+                run_id = "TEST_RUN_refused_$(label)_pid$(getpid())"
+                err = try
+                    with_logger(NullLogger()) do
+                        Supervisor.run_mission(
+                            cfg;
+                            run_id = run_id,
+                            orig_stdout = devnull,
+                            figures = false,
+                            data_root = root,
+                        )
+                    end
+                    nothing
+                catch e
+                    e
+                end
+                @test err isa ArgumentError
+                @test startswith(err.msg, "[CONFIG] External data column")
+                @test occursin(fragment, err.msg)
+                @test !isdir(TelemetryCore.run_directory(run_id, root))
+                @test isempty(readdir(root))
+            end
+        end
+    end
+end
+
+@testset "A generation gap that ends after the year 9999" begin
+    # One mission day of deterministic_1d on the tick clock (it starts at
+    # 2035-01-01T06:00:00 after 6 h of initial downtime) with a gap in
+    # generation from mission day 0.5 over 7.0e7 h: the emitter logs the end of
+    # the gap ahead of the clock, at 2035-01-01T18:00 plus 7.0e7 h, in the year 10 020.
+    mktempdir() do root
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        cfg["disruption"] = Dict{String,Any}(
+            "events" => Any[Dict{String,Any}(
+                "type" => "antenna_repointing",
+                "affects" => "generation",
+                "start_day" => 0.5,
+                "duration_hours" => 7.0e7,
+            )],
+        )
+        run_id = "TEST_RUN_long_gap_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        @test !isfile(joinpath(run_dir, "component_events.csv"))
+        # No stage of the post-processing failed.
+        assert_clean_run(run_dir)
+        events = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
+        gap = events[events.Batch .== "SCHEDULED", :]
+        @test gap.Event == ["gap_start", "gap_end"]
+        @test gap.SimTime ==
+              [DateTime(2035, 1, 1, 18), DateTime(2035, 1, 1, 18) + Hour(70_000_000)]
+        # The table is written with the whole year.
+        @test "10020-07-25T10:00:00.0,SCHEDULED,gap_end" in
+              readlines(joinpath(run_dir, "events_tx.csv"))
+        # The gap table, rebuilt from the transmit log, and the hole feed, written
+        # live by the emitter, hold the same gap (rows 259 201 to 1 008 000 259 200).
+        resume = DateTime(2035, 1, 1, 18) + Hour(70_000_000)
+        for name in (joinpath("masks", "gaps.csv"), "holes.csv")
+            table = TelemetryCore.read_table(joinpath(run_dir, name))
+            row = only(eachrow(table[table.Cause .== "scheduled", :]))
+            @test row.RowFirst == 259_201
+            @test row.RowLast == 1_008_000_259_200
+            @test row.ContentStart == DateTime(2035, 1, 1, 18)
+            @test row.ContentEnd == resume
+        end
+        @test isempty(Masks.hole_feed_excess(run_dir))
+    end
+end
+
+@testset "A run whose record leaves the years 0000 to 9999" begin
+    # One mission day of deterministic_1d on the tick clock (6 h of initial
+    # downtime, batches of 10 min) starting on the last day of the year 9999 and
+    # on the first day of the year 0000: the payload origin of the second lies in
+    # the year -0001.
+    cases = (
+        (
+            label = "late",
+            start_sim_time = "9999-12-31T12:00:00",
+            origin = DateTime(9999, 12, 31, 6),
+        ),
+        (
+            label = "early",
+            start_sim_time = "0000-01-01T03:00:00",
+            origin = DateTime(0, 1, 1, 3) - Hour(6),
+        ),
+    )
+    for case in cases
+        mktempdir() do root
+            scenario =
+                joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+            cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+            cfg["simulation"]["start_sim_time"] = case.start_sim_time
+            cfg["post_processing"] =
+                Dict{String,Any}("session_figures" => false, "state_raster" => false)
+            run_id = "TEST_RUN_record_$(case.label)_pid$(getpid())"
+            run_dir = with_logger(NullLogger()) do
+                Supervisor.run_mission(
+                    cfg;
+                    run_id = run_id,
+                    orig_stdout = devnull,
+                    figures = false,
+                    data_root = root,
+                )
+            end
+            origin = case.origin
+            start = DateTime(cfg["simulation"]["start_sim_time"])
+            @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+            @test !isfile(joinpath(run_dir, "component_events.csv"))
+            # No stage of the post-processing failed, and no batch arrives
+            # before its content ends.
+            assert_clean_run(run_dir)
+            delays = TelemetryCore.read_table(joinpath(run_dir, "delivery_delay.csv"))
+            @test count(!ismissing, delays.Delay_Hours) > 100
+            @test all(d -> d > 0, skipmissing(delays.Delay_Hours))
+            # The record is read back as it was written.
+            @test Supervisor.mission_ended(
+                run_dir,
+                TelemetryCore.load_clock_anchor(run_dir),
+            )
+            tx = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
+            # The first batch is finalized ten minutes after the origin.
+            @test first(tx.SimTime) == origin + Minute(10)
+            @test maximum(tx.SimTime) > start + Hour(23)
+            profile = TelemetryCore.read_table(joinpath(run_dir, "mission_profile.csv"))
+            @test issorted(profile.SimTime)
+            @test first(profile.SimTime) == start
+            @test last(profile.SimTime) > start + Hour(23)
+            spans = TelemetryCore.read_table(joinpath(run_dir, "label_spans.csv"))
+            span = only(eachrow(spans[spans.Class .== "initial_downtime", :]))
+            @test span.ContentStart == origin
+            @test span.ContentEnd == start
+            # The text of the files holds the whole year.
+            if case.label == "late"
+                @test any(
+                    l -> startswith(l, "10000-01-01T"),
+                    readlines(joinpath(run_dir, "mission_profile.csv")),
+                )
+            else
+                @test readlines(joinpath(run_dir, "events_tx.csv"))[2] ==
+                      "-0001-12-31T21:10:00.0,ARCH_batch_1,gen"
+            end
+        end
+    end
+end
+
+@testset "A generation gap whose end leaves the rows of an integer" begin
+    # The emitter logs the end of a gap in generation when the gap opens, and
+    # the hole feed and the gap table record its payload row. 3.456 s of
+    # deterministic_1d on the tick clock in segments of 1 s, without downtime,
+    # with a gap from 1.728 s over 2.4e9 h (8.64e15 ms): at 1.1e6 Hz its end
+    # lies 9.5e18 rows after the origin, beyond 2^63 = 9.22e18; at 1.0e6 Hz
+    # 8.64e18 rows.
+    scenario = joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+    # `further` holds (start_day, duration_hours) pairs of further gaps in
+    # generation, appended after the first event.
+    function gapped(
+        sample_rate;
+        start_day = 2.0e-5,
+        affects = "generation",
+        downtime_days = 0.0,
+        further = (),
+    )
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        cfg["post_processing"] =
+            Dict{String,Any}("session_figures" => false, "state_raster" => false)
+        cfg["simulation"]["mission_days"] = 4.0e-5
+        cfg["simulation"]["initial_downtime_days"] = downtime_days
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}(
+                "sample_rate" => sample_rate,
+                "segment_duration_sec" => 1.0,
+                "batch_size" => 1,
+            ),
+        )
+        cfg["disruption"] = Dict{String,Any}(
+            "events" => Any[Dict{String,Any}(
+                "type" => "antenna_repointing",
+                "affects" => affects,
+                "start_day" => start_day,
+                "duration_hours" => 2.4e9,
+            )],
+        )
+        for (day, hours) in further
+            push!(
+                cfg["disruption"]["events"],
+                Dict{String,Any}(
+                    "type" => "antenna_repointing",
+                    "affects" => "generation",
+                    "start_day" => day,
+                    "duration_hours" => hours,
+                ),
+            )
+        end
+        return cfg
+    end
+    refusal(cfg) =
+        try
+            with_logger(() -> TelemetryCore.validate_config(cfg), NullLogger())
+            nothing
+        catch e
+            e
+        end
+    err = refusal(gapped(1.1e6))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[1]: the end of the gap in generation, taken one segment later as the emitter rounds it up to the segment grid, lies 9.504000000003e18 payload rows after the payload origin at physics.sample_rate = 1.1e6 Hz.",
+    )
+    # 2^63 rows over 8.64e15 ms are 1.0675e6 Hz.
+    @test refusal(gapped(1.07e6)) isa ArgumentError
+    @test refusal(gapped(1.06e6)) === nothing
+    # An event that starts a day after the mission is out of reach of the
+    # content clock, and the blackout of a link event is no gap in generation.
+    @test refusal(gapped(1.1e6; start_day = 1.0)) === nothing
+    @test refusal(gapped(1.1e6; affects = "link")) === nothing
+
+    # The mission ends 3.456 s after the epoch, so a gap is in reach up to
+    # 4.456 s (day 5.157e-5): from 3.888 s (day 4.5e-5) it is refused, from
+    # 5.184 s (day 6.0e-5) out of reach and accepted.
+    @test refusal(gapped(1.1e6; start_day = 4.5e-5)) isa ArgumentError
+    @test refusal(gapped(1.1e6; start_day = 6.0e-5)) === nothing
+
+    # A second gap from the end of the mission (3.456 s) over 2.5e9 h
+    # (9.0e15 ms) is in reach; with the segment its end lies 9.54e18 rows
+    # after the origin at 1.06e6 Hz, beyond 2^63, while the first stays below.
+    err = refusal(gapped(1.06e6; further = ((4.0e-5, 2.5e9),)))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+
+    # A second gap from day 1.0 (86 400 s) over 2.5e9 h is out of reach alone,
+    # but the first gap, in reach from 1.728 s, ends 8.64e12 s after the epoch:
+    # the second starts before that end and is in reach. With the segment its
+    # end lies 9.000000086401e15 ms after the origin, 9.54e18 rows at
+    # 1.06e6 Hz, beyond 2^63, while the first stays at 9.16e18. Shortened to
+    # 1.0e-3 h (3.6 s), the first gap ends at 5.328 s, so the chain reaches up
+    # to 6.328 s and the mission up to 4.456 s: the second gap is out of reach
+    # and the configuration is accepted.
+    err = refusal(gapped(1.06e6; further = ((1.0, 2.5e9),)))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+    cfg = gapped(1.06e6; further = ((1.0, 2.5e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+    @test refusal(cfg) === nothing
+
+    # The gaps are walked in the order of their starts, whatever the order of
+    # the events: listed first, the gap from day 1.0 over 2.5e9 h is still
+    # reached from the end of the one listed second, and refused under its
+    # own index.
+    cfg = gapped(1.06e6; start_day = 1.0, further = ((2.0e-5, 2.4e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 2.5e9
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[1]: the end of the gap in generation",
+    )
+    # A short gap inside the first one (from 2.592 s over 3.6 s) does not
+    # draw the reach back to its own end: the third gap, from day 1.0, is
+    # reached from the end of the first and refused.
+    err = refusal(gapped(1.06e6; further = ((3.0e-5, 1.0e-3), (1.0, 2.5e9))))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[3]: the end of the gap in generation",
+    )
+
+    # The reach extends one segment past the end of a judged gap, since the
+    # content clock resumes on the segment grid: behind a first gap that
+    # ends at 5.328 s (resumption at 6 s), a second gap from 5.530 s (day
+    # 6.4e-5) is in reach and refused; its end lies 9.504e18 rows after the
+    # origin at 1.1e6 Hz.
+    cfg = gapped(1.1e6; further = ((6.4e-5, 2.4e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+    # At 1.0e3 Hz the emitter opens both: the first from 2 s to its
+    # resumption at 6 s (rows 2 001 to 6 000), the second, which starts
+    # after the end of the first and before that resumption, from 6 s to
+    # 8 640 000 000 006 s (rows 6 001 to 8 640 000 000 006 000).
+    mktempdir() do root
+        cfg = gapped(1.0e3; further = ((6.4e-5, 2.4e9),))
+        cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+        run_id = "TEST_RUN_gap_segment_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        assert_clean_run(run_dir)
+        table = TelemetryCore.read_table(joinpath(run_dir, "holes.csv"))
+        rows = sort(table[table.Cause .== "scheduled", :], :RowFirst)
+        @test rows.RowFirst == [2_001, 6_001]
+        @test rows.RowLast == [6_000, 8_640_000_000_006_000]
+    end
+
+    # The warnings of an event at or after the end of the mission (3.456 s):
+    # a gap in generation in reach of the content clock (from 3.888 s) is
+    # announced as such, one out of reach (from 5.184 s) and a link event
+    # never fire. At 1.0e3 Hz every end lies far below the bound.
+    function warnings(cfg)
+        logs, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
+            TelemetryCore.validate_config(cfg)
+        end
+        return [string(log.message) for log in logs]
+    end
+    in_reach = warnings(gapped(1.0e3; start_day = 4.5e-5))
+    @test any(contains("within reach of the content clock"), in_reach)
+    @test !any(contains("never fires"), in_reach)
+    out_of_reach = warnings(gapped(1.0e3; start_day = 6.0e-5))
+    @test any(contains("never fires"), out_of_reach)
+    @test !any(contains("within reach of the content clock"), out_of_reach)
+    link = warnings(gapped(1.0e3; start_day = 4.5e-5, affects = "link"))
+    @test any(contains("never fires"), link)
+    @test !any(contains("within reach of the content clock"), link)
+    # A gap a day after the mission, in reach behind the first gap.
+    chained = warnings(gapped(1.0e3; further = ((1.0, 1.0),)))
+    @test any(
+        m ->
+            contains(m, "disruption.events[2]") &&
+            contains(m, "within reach of the content clock"),
+        chained,
+    )
+
+    # 1.0e8 days of downtime put the origin 8.64e15 ms before the epoch; the
+    # end of the gap and the segment lie 1.728e16 ms + 2728 ms after it, and
+    # 2^63 rows are reached at 5.3376e5 Hz.
+    @test refusal(gapped(5.39e5; downtime_days = 1.0e8)) isa ArgumentError
+    @test refusal(gapped(5.28e5; downtime_days = 1.0e8)) === nothing
+
+    # At 1.0e6 Hz the run completes, and the hole feed and the gap table hold
+    # the gap: from row 2 000 001 (2 s after the origin) to the row before
+    # its end, 8 640 000 000 002 s after the origin on the segment grid. A
+    # row beyond 2^53 is counted to the last place of a Float64, 1024 rows
+    # here.
+    mktempdir() do root
+        run_id = "TEST_RUN_far_gap_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                gapped(1.0e6);
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        assert_clean_run(run_dir)
+        origin = DateTime(2035, 1, 1, 6)
+        for name in (joinpath("masks", "gaps.csv"), "holes.csv")
+            table = TelemetryCore.read_table(joinpath(run_dir, name))
+            row = only(eachrow(table[table.Cause .== "scheduled", :]))
+            @test row.RowFirst == 2_000_001
+            @test abs(row.RowLast - 8_640_000_000_002_000_000) <= 1024
+            @test row.ContentStart == origin + Second(2)
+            @test row.ContentEnd == origin + Millisecond(8_640_000_000_002_000)
+        end
+    end
+
+    # At 1.0e3 Hz the chain opens both gaps: the first from 2 s to
+    # 8 640 000 000 002 s on the segment grid, rows 2 001 to
+    # 8 640 000 000 002 000; the second, which starts before that resumption
+    # and ends after it, from there to 9 000 000 000 004 s, rows
+    # 8 640 000 000 002 001 to 9 000 000 000 004 000.
+    mktempdir() do root
+        run_id = "TEST_RUN_gap_chain_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                gapped(1.0e3; further = ((4.0e-5, 2.5e9),));
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        assert_clean_run(run_dir)
+        origin = DateTime(2035, 1, 1, 6)
+        for name in (joinpath("masks", "gaps.csv"), "holes.csv")
+            table = TelemetryCore.read_table(joinpath(run_dir, name))
+            rows = sort(table[table.Cause .== "scheduled", :], :RowFirst)
+            @test nrow(rows) == 2
+            @test rows.RowFirst == [2_001, 8_640_000_000_002_001]
+            @test rows.RowLast == [8_640_000_000_002_000, 9_000_000_000_004_000]
+            @test rows.ContentStart ==
+                  [origin + Millisecond(2_000), origin + Millisecond(8_640_000_000_002_000)]
+            @test rows.ContentEnd == [
+                origin + Millisecond(8_640_000_000_002_000),
+                origin + Millisecond(9_000_000_000_004_000),
+            ]
+        end
+    end
+end
+
+@testset "The payload instrument of a mission stands at the origin of its plan" begin
+    scenario = joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+    cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+    plan = with_logger(() -> Supervisor.mission_plan(cfg), NullLogger())
+    mktempdir() do run_dir
+        # An instrument on another origin, and one already advanced, are
+        # refused before anything is written.
+        elsewhere = Supervisor.build_instrument(
+            plan.physics,
+            plan.payload_origin + Hour(1),
+            plan.markers,
+        )
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = elsewhere,
+        )
+        advanced =
+            Supervisor.build_instrument(plan.physics, plan.payload_origin, plan.markers)
+        VirtualInstrument.advance_to!(advanced, plan.payload_origin + Hour(1))
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = advanced,
+        )
+        # The plan samples at 4 Hz in segments of 60 s: an instrument at its
+        # origin at 8 Hz, and one in segments of 120 s, are refused as well.
+        faster = VirtualInstrument.InstrumentState(
+            plan.payload_origin,
+            8.0,
+            60.0,
+            "synthetic",
+            "",
+        )
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = faster,
+        )
+        longer = VirtualInstrument.InstrumentState(
+            plan.payload_origin,
+            4.0,
+            120.0,
+            "synthetic",
+            "",
+        )
+        @test_throws "is not that of the plan at its payload origin" Supervisor.execute_mission!(
+            plan,
+            run_dir,
+            devnull;
+            figures = false,
+            payload = longer,
+        )
+        @test isempty(readdir(run_dir))
+    end
+end
+
+@testset "Days of payload a planned run needs from its series" begin
+    # One mission day of deterministic_1d after 6 h of initial downtime needs
+    # 1.25 days of payload from the payload origin on; a series of ten
+    # samples at 4 Hz covers none of it to two places.
+    mktempdir() do dir
+        series = joinpath(dir, "series.csv")
+        write(series, "Amplitude\n" * "0.5\n"^10)
+        scenario =
+            joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+        cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}("data_source" => "external", "external_data_path" => series),
+        )
+        logger = Test.TestLogger(; min_level = Logging.Info)
+        with_logger(() -> Supervisor.mission_plan(cfg), logger)
+        @test any(
+            record -> occursin(
+                "0.0 of the 1.25 days of payload the run needs (initial downtime and mission)",
+                String(record.message),
+            ),
+            logger.logs,
         )
     end
 end

@@ -852,7 +852,9 @@ end
 # Whether `line` holds every field of a row of the feed with header `header`:
 # the field count, the form of the instants and counters, and no empty field
 # other than the `Batch` of a hole, which a generation gap leaves empty; an
-# arrival always names its batch.
+# arrival always names its batch. The form of an instant is that of
+# `TelemetryCore.timestamp_text`: a year of four digits, or of more, or with
+# a sign, outside the years 0000 to 9999.
 function complete_row(header::AbstractString, line::AbstractString, feed::Symbol)
     names = strip.(split(header, ','))
     fields = split(line, ',')
@@ -860,7 +862,7 @@ function complete_row(header::AbstractString, line::AbstractString, feed::Symbol
     timestamps = String.(TelemetryCore.TIMESTAMP_COLUMNS)
     for (name, field) in zip(names, fields)
         if name in timestamps
-            occursin(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{1,3}$", field) || return false
+            occursin(r"^-?\d{4,}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{1,3}$", field) || return false
         elseif name in ("Attempt", "RowFirst", "RowLast")
             occursin(r"^\d+$", field) || return false
         elseif name != "Batch" || feed !== :holes

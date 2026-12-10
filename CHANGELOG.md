@@ -6,6 +6,208 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+Corrections of the minors that the review of 3.6.1 left open. The run
+products of the twelve shipped scenarios are unchanged. The changes concern
+configurations and inputs that are now refused by name where they ended in
+an error of the runtime, entered the payload or a table otherwise than they
+were written, or passed a budget they exceed. The bounds on durations,
+counts, integers and the years of an instant are enforced by the functions
+that read a configuration, which also read the snapshot of a finished run: a
+run directory whose snapshot holds such a value is read with the same error
+by the stage that needs it (upgrade notes). The bounds on the rows of a
+batch, on label and marker rows and on the row of the end of a gap in
+generation, the refusal of a mission that rounds to nothing and that of a
+season period without a finite phase are those of the validation of a live
+configuration.
+
+### Fixed
+- A configuration value that becomes an instant or a period of the mission
+  clock is refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days,
+  9.0·10¹² s), as the contact and low-latency durations have been since
+  3.6.1: `simulation.mission_days`, `mission_wall_seconds` and its product
+  with `speed_up`, `initial_downtime_days`, the round-trip light time of
+  `telemetry.range_million_km`, the span of a batch
+  (`physics.batch_size × segment_duration_sec`), `retention.grace_hours`,
+  `post_processing.alert_lookback_hours` and `delivery_requirement_hours`,
+  and the `start_day`, the
+  `duration_hours` and, for a link event, the `recovery_hours` of a
+  disruption event. Beyond 2⁶³ ms such a value ended in an `InexactError`:
+  in the validation, in the mission plan after the validation had accepted
+  the configuration (the events), in the receiver (a range whose light time
+  is infinite), or in the metrology tables after the run (the two
+  post-processing spans). Two counts are bounded likewise:
+  `telemetry.onboard_capacity_days` is refused where the recorder would
+  hold 2⁵³ batches or more, and `retention.log_rotate_mb` from 2⁵³ bytes
+  on; both ended in an `InexactError` from 2⁶³.
+- An integer key whose value does not fit 64 bits is refused by its key.
+  The TOML parser reads such a literal as a wider integer, and from 2⁶³ on
+  every integer key (`physics.batch_size`,
+  `simulation.rng_seed`, `telemetry.max_inflight_batches`,
+  `packet_loss.max_retries`, `supervision.max_restarts`,
+  `storage.max_file_count`, `post_processing.session_figures_max`, the row
+  indices of `[[labels]]`) ended in an `InexactError`.
+- A batch of 2⁶³ payload rows or more (`physics.batch_size` times the
+  samples of a segment) is refused by the validation: the row count of a
+  batch, an integer product, wrapped.
+- An instant outside the years 0000 to 9999 is written to the tables of a
+  run with its whole year, and with a sign before the year 0000
+  (`10020-07-25T10:00:00.0`). The format wrote the last four digits of such
+  a year, without its sign: the end of a generation gap of 7·10⁷ h, which
+  the emitter logs ahead of the clock in the year 10 020, was written to
+  `events_tx.csv` as the year 0020, and a `[[labels]]` span ending in the
+  year 287 233 (row 3.6·10¹³ at 4 Hz) to `label_spans.csv` as the year
+  7233. The gap table is rebuilt from that log: it read the end of the gap
+  back as the year 20, before its start, and `masks/gaps.csv` of such a run
+  held no row for the gap. A run whose own record leaves those years, which
+  the validation accepts, wrote every table that way: a mission from
+  9999-12-31 continued in the year 0000, and `Supervisor.mission_ended` no
+  longer held for it. `TelemetryCore.read_table` reads the whole year back,
+  and the run adapter takes such an instant in an unterminated last row for
+  complete. A consumer that parses a year of four digits meets the new form
+  in such runs only.
+- The instant of a payload row is computed in floating point. As an
+  integer, a thousand times the row wrapped from 9.2·10¹⁵ rows on: row 10¹⁶
+  at 4 Hz gave an instant 67 million years before the origin. Rows below
+  2⁵³ give the same instants as before. A `[[labels]]` row is refused where
+  the instant of the row after it, the end of its span, lies 2⁵³ ms or more
+  after the payload origin, and a marker where it lies 2⁵³ payload rows or
+  more from it; the row of a marker ended in an `InexactError` from 2⁶³.
+- The label-span table clips the instants of an event, a pass or a
+  low-latency period to the mission record before it converts them to
+  payload rows. At sample rates of about 10⁶ Hz and more, a window that
+  ends near the bound of a duration put its row beyond 2⁶³ (at lower rates
+  after a long initial downtime, or for an event whose onset, blackout and
+  recovery each lie near that bound: from about 3·10⁵ Hz), and the table
+  ended in an `InexactError`: a low-latency period of 2.4·10⁹ h at
+  1.1·10⁶ Hz, for one. The rows written are unchanged.
+- An instant of the configuration (`simulation.start_sim_time`, the time of
+  a marker, the start of a pass or of a low-latency period) outside the
+  years 0000 to 9999 is refused, and so is one whose year is written with a
+  sign or with more than four digits. A string could hold any year: with an
+  epoch near
+  the end of the range of `DateTime` the end of the mission preceded its
+  start, and a year of nine digits could come back as one of four.
+- The storage estimate takes two products in floating point that it took
+  as integers. With `packet_loss.max_retries = 4611686018427387904` the
+  product with the batch count wrapped: the event logs of a run of 60
+  batches were estimated at 19 kB and the run passed the disk budget; the
+  largest 64-bit integer ended in an `InexactError`. From about 1.5·10⁹
+  batches on the product of metrics rows and batches wrapped: for 20 days
+  of batches of 1 ms the replay RAM came out negative and passed its
+  budget, and the budget of the figure stage refused the run in its place.
+  Both are now estimated, and refused over their budgets.
+- A contact pass, a row of a contact-schedule CSV, a low-latency period or
+  the period a marker triggers whose duration rounds to 0 ms (half a
+  millisecond, 1.388·10⁻⁷ h, or less) is refused by its key. It was taken as
+  a window that opens and closes at one instant. The delay of a triggered
+  period may still round to zero.
+- An external series in UTF-16 or UTF-32 is refused by the validation, under
+  `physics.external_data_path`, as not UTF-8 text. Its header, read as text
+  with NUL characters in it, passed the validation under the default column
+  list, and the run stopped before its start with
+  "Symbol name may not contain \0". The encoding is judged by the header
+  row and the first cell of the second row as the parser reads them. A
+  compressed series is read as before, and so is one with a NUL character
+  in a cell of text, unless that cell is the first of its first data row.
+- A finite value of an external series that rounds to an infinite `Float32`
+  (the largest is 3.4028235·10³⁸) is refused with its column and its data
+  row. It entered the payload as an infinite sample. `NaN` and infinite
+  cells written as such are passed on as before, as is a literal beyond the
+  range of `Float64`, which the parser reads as infinite; a value of
+  7·10⁻⁴⁶ or less in magnitude rounds to zero; and a column of `true` and
+  `false` gives ones and zeros.
+- A series that the reader refuses when it ingests it (a column that holds
+  no numbers, a value beyond `Float32`) stops the run before its directory
+  is made: the payload is read first. On 3.6.1 a column that holds no
+  numbers stopped the run with the same error after the directory existed,
+  and left it behind with `RUN_ABORTED`, its snapshots and three logs.
+- `VirtualInstrument.read_external_series` refuses a column name listed
+  twice, as the configuration does. A direct call returned the column twice.
+- The error of the provenance stamp for an external series that the parser
+  cannot count names `physics.external_data_path`. A row with more or fewer
+  fields than the header passes the validation, which reads the header, and
+  is met there.
+- The log line on the coverage of an external series counts from the
+  payload origin and says so. It gave days from the payload origin as
+  mission days: after an initial downtime of one day, a series of 1.5 days
+  was said to be padded with zeros "from day 1.5 on", which is mission day
+  0.5.
+- The log line of a settlement that withdraws its sentinel no longer gives
+  the end of the supervisor as the cause: the settlement finds the other
+  terminal sentinel and cannot tell which process left it.
+- A gap in generation (a disruption event with `affects = "generation"`)
+  that the emitter can reach and whose end, taken one segment later, lies
+  2⁶³ payload rows or more after the payload origin is refused by the
+  validation. The emitter opens a gap when its content clock stands in it,
+  logs the end of the gap, rounded up to the segment grid, at once, and
+  sets its clock there, where the next gap may open in turn, also one that
+  starts after the end of the mission; the hole feed and the gap table
+  record the row of each end. A gap is in reach when it starts no later than
+  one segment after the end of the mission or after the end of an earlier
+  gap in reach. A gap of 2.4·10⁹ h at 1.1·10⁶ Hz passed the validation, and
+  the run stopped at its start with an `InexactError`, its directory left
+  with `RUN_ABORTED`, whether or not the gap could open. Below that count
+  the run completes, with the ends of its gaps written in whole years; a
+  row beyond 2⁵³ is exact to the last place of a Float64 (1024 rows near
+  2⁶³). The warning that an event after the end of the mission never fires
+  is not given for a gap in reach, which is announced as such.
+- A mission span that rounds to 0 ms (half a millisecond, 5.78·10⁻⁹ days, or
+  less) is refused by the validation. It passed, and the run stopped when
+  its clock was made, with a `[CLOCK]` error, after its directory existed.
+- A `contacts.season_period_days` so short that the seasonal phase
+  overflows on some day of a year is refused by the validation, where the
+  daily generator applies a seasonal extension: below 2π d / 1.8·10³⁰⁸ days, d
+  the largest distance of a day of the year from
+  `contacts.season_peak_day_of_year` (6.8·10⁻³⁰⁶ days for the default peak
+  day, 1.28·10⁻³⁰⁵ at most). The validation ended in a `DomainError` when a
+  day it evaluated lay that far from the peak day, and accepted the
+  configuration otherwise. The snapshot of a finished run is read as it ran.
+- `Metrology.alert_latency_table` walks its look-back grid as far as the
+  record reaches. It walked the whole grid asked: at
+  `post_processing.alert_lookback_hours = 100000` over batches of 3 min, two
+  million steps and 256 MB of allocations for a table of seven rows; a
+  look-back at the bound of a duration over batches of 10 min is a grid of
+  1.5·10¹⁰ steps. The table is unchanged.
+- A number given as an integer literal beyond the range of Float64 is
+  infinite to a key that must be finite, and refused. The test ran before
+  the conversion, and `telemetry.sigmoid_steepness` took such a literal as
+  an infinite steepness.
+- The storage estimate takes the payload bytes in floating point. Samples
+  times columns, as integers, wrapped from 2⁶³ on (more than 1024 listed
+  columns at the largest run the estimate counts), and the payload entered
+  the disk estimate as a negative size.
+
+### Changed
+- Under the daily generator the validation warns of a
+  `telemetry.session_duration_hours` that rounds to 0 s (half a second,
+  1.388·10⁻⁴ h, or less): the daily window then has no length on a date
+  where neither the seasonal extension nor an exception gives it one. The
+  configuration is taken as before.
+- The call of `scripts/postprocessing/complete_run.jl` is judged by
+  `Supervisor.complete_run_command`, which returns the exit status. The
+  arguments, the messages and the statuses of the script are unchanged; the
+  three statuses of the function are now under test, the script being one
+  call of it.
+- `Supervisor.execute_mission!` takes the payload instrument its caller
+  built (`payload`), and builds it as before when none is given. An
+  instrument on another origin or sampling grid than the plan's, or one
+  already advanced, is refused before anything is written.
+- The suite tests `ChannelEffects.transfer_completion` on paths it did not
+  reach: across the two-day chunks of the window look-up, for a shaped pass
+  inside a low-latency period, in the edges of a `sigmoid` pass and in a
+  piece that starts inside a `gaussian` pass, each against a closed form or
+  a Simpson rule, and for a piece that the quadrature does not resolve
+  within its cap on evaluations, where it warns once and returns its
+  estimate (sixty overlapping recovery ramps in one hour: the integral
+  within 3·10⁻⁷ s, the instants within 0.3 ms; forty ramps reach the cap,
+  twenty do not). The cap on the iterations of the root search was not
+  reached by any configuration tried and stays untested.
+- The benchmark suite times one transfer per pass profile (`transfer`
+  group). On a Core Ultra 7 155H under Julia 1.13.5 a transfer of 196 s of
+  work two hours into an 8 h pass costs 4 µs (`flat`), 6 µs (`sine`), 11 µs
+  (`gaussian`) and 15 µs (`sigmoid`) in the median, and 11 µs when the next
+  `sine` pass completes it.
+
 ## [3.6.1] - 2026-12-08
 
 Corrections from a review of the changes of 3.4.0 to 3.6.0, and of two

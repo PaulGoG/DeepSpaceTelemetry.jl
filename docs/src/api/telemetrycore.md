@@ -24,6 +24,7 @@ DeepSpaceTelemetry.TelemetryCore.ambiguous_names
 DeepSpaceTelemetry.TelemetryCore.file_fault
 DeepSpaceTelemetry.TelemetryCore.schedule_duration
 DeepSpaceTelemetry.TelemetryCore.csv_header
+DeepSpaceTelemetry.TelemetryCore.wide_encoding
 DeepSpaceTelemetry.TelemetryCore.csv_row_count
 DeepSpaceTelemetry.TelemetryCore.read_schedule_csv
 DeepSpaceTelemetry.TelemetryCore.load_run_config_with_source
@@ -31,6 +32,7 @@ DeepSpaceTelemetry.TelemetryCore.load_run_config
 DeepSpaceTelemetry.TelemetryCore.mask_timeline_path
 DeepSpaceTelemetry.TelemetryCore.read_mask_timeline
 DeepSpaceTelemetry.TelemetryCore.checked_number
+DeepSpaceTelemetry.TelemetryCore.checked_span
 DeepSpaceTelemetry.TelemetryCore.checked_integer
 DeepSpaceTelemetry.TelemetryCore.checked_string
 DeepSpaceTelemetry.TelemetryCore.checked_flag
@@ -79,6 +81,7 @@ DeepSpaceTelemetry.TelemetryCore.payload_time_row
 DeepSpaceTelemetry.TelemetryCore.mission_epoch
 DeepSpaceTelemetry.TelemetryCore.mission_end
 DeepSpaceTelemetry.TelemetryCore.payload_origin
+DeepSpaceTelemetry.TelemetryCore.configured_payload_origin
 DeepSpaceTelemetry.TelemetryCore.save_markers
 DeepSpaceTelemetry.TelemetryCore.load_markers
 DeepSpaceTelemetry.TelemetryCore.parsed_datetime
@@ -124,6 +127,7 @@ DeepSpaceTelemetry.TelemetryCore.backup_existing
 DeepSpaceTelemetry.TelemetryCore.backup_existing_dir
 DeepSpaceTelemetry.TelemetryCore.TIMESTAMP_COLUMNS
 DeepSpaceTelemetry.TelemetryCore.timestamp_text
+DeepSpaceTelemetry.TelemetryCore.TABLE_YEARS
 DeepSpaceTelemetry.TelemetryCore.read_table
 DeepSpaceTelemetry.TelemetryCore.parse_table
 DeepSpaceTelemetry.TelemetryCore.write_table

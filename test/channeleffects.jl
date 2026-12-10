@@ -945,3 +945,267 @@ end
         end
     end
 end
+
+@testset "Transfer completion: look-ahead chunks, low-latency periods, interior points" begin
+    day = DateTime(2035, 1, 1)
+    far = DateTime(2035, 3, 1)
+    T = 28800.0
+    opening = day + Hour(8)
+    # The root of an increasing function on (lo, hi).
+    function root(f, lo, hi)
+        for _ in 1:200
+            mid = (lo + hi) / 2
+            f(mid) < 0 ? (lo = mid) : (hi = mid)
+        end
+        return lo
+    end
+    offset_ms(done, from) = (done - from).value
+    function daily(
+        profile;
+        steepness = 10.0,
+        sigma = 0.15,
+        low_latency = TelemetryCore.ContactWindow[],
+    )
+        return TelemetryCore.VisibilityModel(
+            Time(8),
+            Second(28800),
+            profile,
+            steepness,
+            sigma,
+            Second(0),
+            365.25,
+            172.0,
+            Dict{Date,Tuple{Time,Second}}(),
+            TelemetryCore.ContactWindow[],
+            low_latency,
+        )
+    end
+    # Integrated sin^2 profile of a pass of T seconds, from its opening.
+    F(s) = s / 2 - T / (4 * pi) * sin(2 * pi * s / T)
+
+    # The windows are looked up two days at a time from the start of a
+    # transfer. From 10:00, the six hours left of that pass, the pass of the
+    # next day and two hours and ten minutes of the third: the first chunk
+    # ends at 10:00 of the third day, inside its pass.
+    link = ChannelEffects.LinkModel(daily("flat"))
+    t0 = day + Hour(10)
+    work = 6 * 3600.0 + 8 * 3600.0 + 2 * 3600.0 + 600.0
+    exact = day + Day(2) + Hour(10) + Minute(10)
+    segments = Tuple{DateTime,DateTime}[]
+    @test ChannelEffects.transfer_completion(link, t0, work, far; segments) == exact
+    # The pass of the third day is one transmitting interval across the edge
+    # of the chunk.
+    @test segments == [
+        (t0, day + Hour(16)),
+        (day + Day(1) + Hour(8), day + Day(1) + Hour(16)),
+        (day + Day(2) + Hour(8), exact),
+    ]
+    @test ChannelEffects.transfer_completion(link, t0, work, exact) === nothing
+    @test ChannelEffects.transfer_completion(link, t0, work, exact + Millisecond(1)) ==
+          exact
+    @test ChannelEffects.transfer_completion(link, t0, work, day + Day(2) + Hour(10)) ===
+          nothing
+    # Five whole passes and 100 s from an hour before the first: three chunks.
+    @test ChannelEffects.transfer_completion(
+        link,
+        day + Hour(7),
+        5 * 28800.0 + 100.0,
+        far,
+    ) == day + Day(5) + Hour(8) + Second(100)
+    # From 10:00, the six hours left, two whole passes and 100 s: the pass of
+    # the third day, which holds the edge of the first chunk, is counted once.
+    @test ChannelEffects.transfer_completion(
+        link,
+        t0,
+        6 * 3600.0 + 2 * 28800.0 + 100.0,
+        far,
+    ) == day + Day(3) + Hour(8) + Second(100)
+    # The same start under a sine pass: the rest of the first pass, the
+    # second, the first two hours of the third, and 600 s of work beyond the
+    # edge of the chunk.
+    link = ChannelEffects.LinkModel(daily("sine"))
+    work = (F(T) - F(7200.0)) + F(T) + F(7200.0) + 600.0
+    s = root(x -> F(x) - F(7200.0) - 600.0, 7200.0, T)
+    done = ChannelEffects.transfer_completion(link, t0, work, far)
+    @test abs(offset_ms(done, opening + Day(2)) - 1000 * s) <= 1
+
+    # A sine pass inside a low-latency period of half capacity, 06:00 to
+    # 18:00: the pass takes precedence where they overlap.
+    period = TelemetryCore.ContactWindow(day + Hour(6), day + Hour(18), 0.5, true, "test")
+    link = ChannelEffects.LinkModel(daily("sine"; low_latency = [period]))
+    @test isapprox(
+        ChannelEffects.capacity_integral(link, day + Hour(6), day + Hour(18)),
+        0.5 * 4 * 3600 + T / 2;
+        atol = 1e-8,
+    )
+    # 45 s of work from 07:59:30: 15 s by the period, 30 s by the pass from
+    # its opening, where F(s) = 30.
+    start = day + Hour(7) + Minute(59) + Second(30)
+    s = root(x -> F(x) - 30.0, 0.0, T)
+    segments = Tuple{DateTime,DateTime}[]
+    done = ChannelEffects.transfer_completion(link, start, 45.0, far; segments)
+    @test abs(offset_ms(done, opening) - 1000 * s) <= 1
+    @test segments == [(start, done)]
+    # From 15:50, the capacity left in the pass (0.856 s of work) and 20 s
+    # more, which the period carries at half capacity after 16:00.
+    left = F(T) - F(T - 600.0)
+    done = ChannelEffects.transfer_completion(
+        link,
+        day + Hour(15) + Minute(50),
+        left + 20.0,
+        far,
+    )
+    @test abs(offset_ms(done, day + Hour(16) + Second(40))) <= 1
+
+    # Sigmoid of steepness k = 5000: edges of T/k = 5.76 s, given to the
+    # quadrature as interior points. Integrated profile from the opening:
+    # G(s) = T/(2k) [ln cosh(k s/T) - ln cosh(k (1 - s/T)) + ln cosh k],
+    # with ln cosh x = |x| + log1p(exp(-2|x|)) - ln 2.
+    k = 5000.0
+    lncosh(x) = abs(x) + log1p(exp(-2 * abs(x))) - log(2)
+    G(s) = T / (2 * k) * (lncosh(k * s / T) - lncosh(k * (1 - s / T)) + lncosh(k))
+    link = ChannelEffects.LinkModel(daily("sigmoid"; steepness = k))
+    # From the opening: in the first edge, across four interior points, and
+    # on the plateau.
+    for work in (1.0, 20.0, 600.0)
+        s = root(x -> G(x) - work, 0.0, T)
+        done = ChannelEffects.transfer_completion(link, opening, work, far)
+        @test abs(offset_ms(done, opening) - 1000 * s) <= 1
+    end
+    # The capacity of the whole pass less 5 s of work, from the opening:
+    # completion in the closing edge, after an integral over both edges.
+    work = G(T) - 5.0
+    s = root(x -> G(x) - work, 0.0, T)
+    done = ChannelEffects.transfer_completion(link, opening, work, far)
+    @test abs(offset_ms(done, opening) - 1000 * s) <= 1
+    # The capacity of the whole pass and 100 s more: the pass of the next
+    # day completes it where G(s) = 100.
+    s = root(x -> G(x) - 100.0, 0.0, T)
+    done = ChannelEffects.transfer_completion(link, opening, G(T) + 100.0, far)
+    @test abs(offset_ms(done, opening + Day(1)) - 1000 * s) <= 1
+    # From 60 s before the end, short of the capacity left by 10, 2 and
+    # 0.5 s of work: completion in the closing edge.
+    for short in (10.0, 2.0, 0.5)
+        work = G(T) - G(T - 60.0) - short
+        s = root(x -> G(x) - G(T - 60.0) - work, T - 60.0, T)
+        done = ChannelEffects.transfer_completion(
+            link,
+            opening + Second(28800 - 60),
+            work,
+            far,
+        )
+        @test abs(offset_ms(done, opening) - 1000 * s) <= 1
+    end
+
+    # Gaussian of sigma = 0.005 (144 s) under an outage of severity 0.5 from
+    # 11:00 to the peak at 12:00: the piece after the peak starts inside the
+    # pass and holds interior points. Reference by the composite Simpson
+    # rule on the profile.
+    function simpson(f, a, b; n = 200_000)
+        h = (b - a) / n
+        total = f(a) + f(b)
+        for i in 1:(n-1)
+            total += (isodd(i) ? 4 : 2) * f(a + i * h)
+        end
+        return total * h / 3
+    end
+    g(u) = exp(-((u / T - 0.5)^2) / (2 * 0.005^2))
+    outage = ChannelEffects.DisruptionEvent(
+        "test",
+        "",
+        day + Hour(11),
+        day + Hour(12),
+        day + Hour(12),
+        0.5,
+        1.0,
+    )
+    link = ChannelEffects.LinkModel(
+        daily("gaussian"; sigma = 0.005),
+        ChannelEffects.DisruptionTimeline([outage]),
+    )
+    before = 0.5 * simpson(g, 10800.0, 14400.0; n = 2_000_000)
+    s = root(x -> simpson(g, 14400.0, x) - 100.0, 14400.0, T)
+    done = ChannelEffects.transfer_completion(link, day + Hour(11), before + 100.0, far)
+    @test abs(offset_ms(done, opening) - 1000 * s) <= 1
+end
+
+@testset "Transfer completion: a piece the quadrature does not resolve" begin
+    # Sixty link events end their blackout at 10:00 and recover along sixty
+    # different ramps: over the hour that follows the capacity is their lower
+    # envelope, piecewise linear with a kink where two ramps cross. The
+    # quadrature of that one piece stops at its cap on evaluations, warns
+    # once, and returns its estimate.
+    day = DateTime(2035, 1, 1)
+    far = DateTime(2035, 3, 1)
+    L = 3600.0
+    N = 60
+    events = ChannelEffects.DisruptionEvent[]
+    lines = Tuple{Float64,Float64}[]
+    for i in 1:N
+        # Tangents of 0.2 + 0.3 (2u - u^2), u = x/L, at u from 0.05 to 0.95.
+        u = 0.05 + 0.9 * (i - 1) / (N - 1)
+        severity = 0.8 - 0.3 * u^2
+        recovery = Millisecond(round(Int, 1000 * severity * L / (0.6 * (1 - u))))
+        push!(
+            events,
+            ChannelEffects.DisruptionEvent(
+                "test",
+                "",
+                day + Hour(9),
+                day + Hour(10),
+                day + Hour(10) + recovery,
+                severity,
+                1.0,
+            ),
+        )
+        # Factor of the event x seconds after 10:00: intercept and slope.
+        push!(lines, (1 - severity, severity / (recovery.value / 1000)))
+    end
+    link = ChannelEffects.LinkModel(
+        TelemetryCore.VisibilityModel(Time(8), Second(28800), "flat"),
+        ChannelEffects.DisruptionTimeline(events),
+    )
+    envelope(x) = minimum(a + b * x for (a, b) in lines)
+    # The envelope is linear between consecutive crossings of two lines: the
+    # trapezoid rule on the partition by every crossing in (0, L) is exact.
+    knots = Float64[0.0, L]
+    for i in 1:N, j in (i+1):N
+        (a1, b1), (a2, b2) = lines[i], lines[j]
+        b1 == b2 && continue
+        x = (a2 - a1) / (b1 - b2)
+        0 < x < L && push!(knots, x)
+    end
+    sort!(unique!(knots))
+    area = Float64[0.0]
+    for n in 2:length(knots)
+        push!(
+            area,
+            area[end] +
+            (envelope(knots[n-1]) + envelope(knots[n])) / 2 * (knots[n] - knots[n-1]),
+        )
+    end
+    unresolved = (:warn, r"capacity integral over a piece .* did not reach its tolerance")
+    got = @test_logs unresolved ChannelEffects.capacity_integral(
+        link,
+        day + Hour(10),
+        day + Hour(11),
+    )
+    @test isapprox(got, area[end]; atol = 1e-5)
+    # A transfer that completes in that piece: on the linear segment that
+    # holds the work, the offset solves a quadratic.
+    for fraction in (0.3, 0.6, 0.9)
+        work = fraction * area[end]
+        n = findlast(<(work), area)
+        c0 = envelope(knots[n])
+        slope = (envelope(knots[n+1]) - c0) / (knots[n+1] - knots[n])
+        rest = work - area[n]
+        x = knots[n] + (sqrt(c0^2 + 2 * slope * rest) - c0) / slope
+        done = @test_logs unresolved ChannelEffects.transfer_completion(
+            link,
+            day + Hour(10),
+            work,
+            far,
+        )
+        @test abs((done - (day + Hour(10))).value - 1000 * x) <= 1
+    end
+end

@@ -158,6 +158,34 @@ function segment_boundary(origin::DateTime, period::Millisecond, t::DateTime)
 end
 
 """
+    payload_samples(column::AbstractVector{<:Real}, label::String, path::String) -> Vector{Float32}
+
+The cells of a numeric column of the external series as `Float32` samples,
+each rounded to the nearest one. `label` is the name of the column preceded
+by a space, or empty for a column without a name; it enters the message with
+`path`. A finite cell that rounds to an infinite `Float32`, from
+3.4028235677973366·10³⁸ in magnitude on (the largest `Float32` is
+3.4028235·10³⁸), is a `[CONFIG]` error that names its data row, the row under
+the header as the parser counts it: converted, it would enter the payload as
+an infinite sample. `NaN` and infinite cells are passed on as the parser
+reads them, a literal beyond the range of `Float64` among them. A cell of
+7·10⁻⁴⁶ or less in magnitude rounds to zero, and one below 1.1754942807573643·10⁻³⁸ to a
+subnormal `Float32` of fewer digits; neither is reported. A column of `true`
+and `false` gives ones and zeros.
+"""
+function payload_samples(column::AbstractVector{<:Real}, label::String, path::String)
+    samples = Vector{Float32}(column)
+    row = findfirst(
+        i -> isfinite(column[i]) && !isfinite(samples[i]),
+        eachindex(column, samples),
+    )
+    row === nothing || TelemetryCore.config_error(
+        "[CONFIG] External data column$label in $path holds a value beyond the range of Float32 at data row $row ($(column[row])): the largest Float32 is 3.4028235·10³⁸.",
+    )
+    return samples
+end
+
+"""
     read_external_series(ext_path::String, columns::Vector{String} = String[]) -> Tuple{Matrix{Float32},Vector{String}}
 
 The external payload series of the CSV at `ext_path`, relative paths resolved
@@ -172,16 +200,23 @@ header row stands, and names are compared as the validation compares them
 ([`TelemetryCore.csv_column_name`](@ref)): padding and surrounding quotes do
 not count. The names the parser gives the columns of its table, which
 numbers a name it finds repeated and names a column that has none, play no
-part. Every failure — an absent file, an unparsable or empty table, a row
-with more or fewer fields than the header, a column to be read that the
-header names more than once, an absent column, a column that is not numeric
-or holds missing values — is a `[CONFIG]` error naming the file.
+part. A column of `true` and `false` counts as numeric and gives ones and
+zeros. Every failure — an absent file, a name listed twice, an unparsable or
+empty table, a file in UTF-16 or UTF-32, a row with more or fewer fields than
+the header, a column to be read that the header names more than once, an
+absent column, a column that is not numeric or holds missing values, a
+finite value beyond the range of `Float32` ([`payload_samples`](@ref)) — is a
+`[CONFIG]` error naming the file.
 """
 function read_external_series(ext_path::String, columns::Vector{String} = String[])
     resolved =
         isabspath(ext_path) ? ext_path : joinpath(TelemetryCore.PROJECT_ROOT[], ext_path)
     isfile(resolved) || TelemetryCore.config_error(
         "[CONFIG] External data source specified but file not found at: $resolved",
+    )
+    # A name listed twice would be read twice under one name.
+    allunique(columns) || TelemetryCore.config_error(
+        "[CONFIG] The columns to read from the external data CSV at $resolved must be unique (got $columns).",
     )
     # A row with more or fewer fields than the header is an error, not a
     # warning: a decimal comma would enter the payload as its integer part.
@@ -221,8 +256,10 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
+        # The message names the column as its header does.
+        label = isempty(header[place]) ? "" : " " * header[place]
         return (
-            reshape(Vector{Float32}(column), :, 1),
+            reshape(payload_samples(column, label, resolved), :, 1),
             [TelemetryCore.PAYLOAD_COLUMN_DEFAULT],
         )
     end
@@ -237,7 +274,7 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column $name in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
-        samples[:, j] = Vector{Float32}(column)
+        samples[:, j] = payload_samples(column, " $name", resolved)
     end
     return samples, copy(columns)
 end
