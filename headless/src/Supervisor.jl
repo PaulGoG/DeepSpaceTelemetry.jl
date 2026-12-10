@@ -216,12 +216,14 @@ Adds `external_data_path`, `external_data_rows`, `external_data_sha256`,
 `declared_sample_rate`, and `external_data_columns` (the names of the
 payload columns, `["Amplitude"]` when `physics.external_data_columns` is
 empty) to `cfg["provenance"]`, and logs whether the input covers
-`needed_days`. The rows are those under the header as the parser counts
+`needed_days`, the days of payload from the payload origin on: the initial
+downtime and the mission. The rows are those under the header as the parser counts
 them ([`TelemetryCore.csv_row_count`](@ref)), the rows the reader ingests:
 an empty line is none, and a line may end in a carriage return alone. Row
 count and SHA-256 are computed before any directory exists: exhaustion is
 reported at startup, and the snapshot pins the input by its bytes alone. A
-file the parser cannot count is a `[CONFIG]` error.
+file the parser cannot count is a `[CONFIG]` error that names
+`physics.external_data_path`.
 """
 function stamp_external_provenance!(
     cfg::AbstractDict,
@@ -235,15 +237,15 @@ function stamp_external_provenance!(
     catch e
         TelemetryCore.file_fault(e) || rethrow()
         TelemetryCore.config_error(
-            "[CONFIG] Failed to parse external data CSV at $resolved: $(first(split(sprint(showerror, e), '\n')))",
+            "[CONFIG] physics.external_data_path cannot be read as a table ($resolved): $(first(split(sprint(showerror, e), '\n')))",
         )
     end
     digest = open(io -> bytes2hex(sha256(io)), resolved)
     covered_days = rows / physics.sample_rate / 86_400.0
     if covered_days + 1e-9 < needed_days
-        @warn "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) of $(round(needed_days, digits=2)) mission days at the declared $(physics.sample_rate) Hz — the stream zero-pads from day $(round(covered_days, digits=2)) on."
+        @warn "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) of the $(round(needed_days, digits=2)) days of payload the run needs (initial downtime and mission) at the declared $(physics.sample_rate) Hz: the stream is padded with zeros from $(round(covered_days, digits=2)) days after the payload origin on."
     else
-        @info "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) mission days (mission needs $(round(needed_days, digits=2)))."
+        @info "[INPUT] External data covers ≈ $(round(covered_days, digits=2)) days of payload at the declared $(physics.sample_rate) Hz (the run needs $(round(needed_days, digits=2)), initial downtime and mission)."
     end
     merge!(
         get!(Dict{String,Any}, cfg, "provenance"),
@@ -1524,7 +1526,7 @@ function complete_run(
         end
         # A settlement that left the directory to another process has said so.
         if outcome === :withdrawn
-            @warn "[RUN] The supervisor of this run ended while the directory was settled: its terminal sentinel stands, and the settlement has withdrawn its own."
+            @warn "[RUN] Another process left the other terminal sentinel while the directory was settled, as a rule the supervisor of this run: that sentinel stands, and the settlement has withdrawn its own."
         elseif outcome === :settled && ended
             @info "[RUN] Settled as RUN_COMPLETE."
         elseif outcome === :settled

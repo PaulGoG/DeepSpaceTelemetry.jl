@@ -2030,10 +2030,54 @@ end
             sample_rate = 1.0,
             external_data_columns = String[],
         )
-        @test_throws "[CONFIG] Failed to parse external data CSV" Supervisor.stamp_external_provenance!(
+        @test_throws "[CONFIG] physics.external_data_path cannot be read as a table ($short)" Supervisor.stamp_external_provenance!(
             Dict{String,Any}(),
             physics,
             0.0,
         )
+    end
+end
+
+@testset "Coverage of an external series in the log" begin
+    # Eight samples three hours apart cover one day of payload.
+    mktempdir() do dir
+        path = joinpath(dir, "series.csv")
+        write(path, "Time,Amplitude\n" * join(("$(k),$(k + 5)" for k in 0:7), "\n") * "\n")
+        physics = (;
+            external_data_path = path,
+            sample_rate = 1 / 10_800,
+            external_data_columns = String[],
+        )
+        function stamped(needed_days)
+            logger = Test.TestLogger(; min_level = Logging.Info)
+            with_logger(logger) do
+                Supervisor.stamp_external_provenance!(
+                    Dict{String,Any}(),
+                    physics,
+                    needed_days,
+                )
+            end
+            return only(logger.logs)
+        end
+        # A series shorter than the run is padded with zeros.
+        record = stamped(2.0)
+        message = String(record.message)
+        @test record.level == Logging.Warn
+        @test occursin(
+            "1.0 of the 2.0 days of payload the run needs (initial downtime and mission)",
+            message,
+        )
+        @test occursin(
+            "padded with zeros from 1.0 days after the payload origin on",
+            message,
+        )
+        @test !occursin("mission days", message)
+        # A series that covers the run is reported at Info level.
+        record = stamped(0.5)
+        message = String(record.message)
+        @test record.level == Logging.Info
+        @test occursin("1.0 days of payload at the declared", message)
+        @test occursin("(the run needs 0.5, initial downtime and mission)", message)
+        @test !occursin("mission days", message)
     end
 end
