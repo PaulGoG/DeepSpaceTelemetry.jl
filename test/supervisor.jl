@@ -2502,6 +2502,94 @@ end
     cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
     @test refusal(cfg) === nothing
 
+    # The gaps are walked in the order of their starts, whatever the order of
+    # the events: listed first, the gap from day 1.0 over 2.5e9 h is still
+    # reached from the end of the one listed second, and refused under its
+    # own index.
+    cfg = gapped(1.06e6; start_day = 1.0, further = ((2.0e-5, 2.4e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 2.5e9
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[1]: the end of the gap in generation",
+    )
+    # A short gap inside the first one (from 2.592 s over 3.6 s) does not
+    # draw the reach back to its own end: the third gap, from day 1.0, is
+    # reached from the end of the first and refused.
+    err = refusal(gapped(1.06e6; further = ((3.0e-5, 1.0e-3), (1.0, 2.5e9))))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[3]: the end of the gap in generation",
+    )
+
+    # The reach extends one segment past the end of a judged gap, since the
+    # content clock resumes on the segment grid: behind a first gap that
+    # ends at 5.328 s (resumption at 6 s), a second gap from 5.530 s (day
+    # 6.4e-5) is in reach and refused; its end lies 9.504e18 rows after the
+    # origin at 1.1e6 Hz.
+    cfg = gapped(1.1e6; further = ((6.4e-5, 2.4e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+    # At 1.0e3 Hz the emitter opens both: the first from 2 s to its
+    # resumption at 6 s (rows 2 001 to 6 000), the second, which starts
+    # after the end of the first and before that resumption, from 6 s to
+    # 8 640 000 000 006 s (rows 6 001 to 8 640 000 000 006 000).
+    mktempdir() do root
+        cfg = gapped(1.0e3; further = ((6.4e-5, 2.4e9),))
+        cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+        run_id = "TEST_RUN_gap_segment_pid$(getpid())"
+        run_dir = with_logger(NullLogger()) do
+            Supervisor.run_mission(
+                cfg;
+                run_id = run_id,
+                orig_stdout = devnull,
+                figures = false,
+                data_root = root,
+            )
+        end
+        @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+        assert_clean_run(run_dir)
+        table = TelemetryCore.read_table(joinpath(run_dir, "holes.csv"))
+        rows = sort(table[table.Cause .== "scheduled", :], :RowFirst)
+        @test rows.RowFirst == [2_001, 6_001]
+        @test rows.RowLast == [6_000, 8_640_000_000_006_000]
+    end
+
+    # The warnings of an event at or after the end of the mission (3.456 s):
+    # a gap in generation in reach of the content clock (from 3.888 s) is
+    # announced as such, one out of reach (from 5.184 s) and a link event
+    # never fire. At 1.0e3 Hz every end lies far below the bound.
+    function warnings(cfg)
+        logs, _ = Test.collect_test_logs(; min_level = Logging.Warn) do
+            TelemetryCore.validate_config(cfg)
+        end
+        return [string(log.message) for log in logs]
+    end
+    in_reach = warnings(gapped(1.0e3; start_day = 4.5e-5))
+    @test any(contains("within reach of the content clock"), in_reach)
+    @test !any(contains("never fires"), in_reach)
+    out_of_reach = warnings(gapped(1.0e3; start_day = 6.0e-5))
+    @test any(contains("never fires"), out_of_reach)
+    @test !any(contains("within reach of the content clock"), out_of_reach)
+    link = warnings(gapped(1.0e3; start_day = 4.5e-5, affects = "link"))
+    @test any(contains("never fires"), link)
+    @test !any(contains("within reach of the content clock"), link)
+    # A gap a day after the mission, in reach behind the first gap.
+    chained = warnings(gapped(1.0e3; further = ((1.0, 1.0),)))
+    @test any(
+        m ->
+            contains(m, "disruption.events[2]") &&
+            contains(m, "within reach of the content clock"),
+        chained,
+    )
+
     # 1.0e8 days of downtime put the origin 8.64e15 ms before the epoch; the
     # end of the gap and the segment lie 1.728e16 ms + 2728 ms after it, and
     # 2^63 rows are reached at 5.3376e5 Hz.
