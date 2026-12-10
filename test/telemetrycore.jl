@@ -2787,6 +2787,12 @@ end
         )
         @test refusal(cfg) === nothing
 
+        # Stated limit: a NUL in the first cell of the first data row is taken
+        # for the sign of another encoding, in a UTF-8 file too.
+        write(path, "Note,Amplitude\na\0b,1.0\nc,2.0\n")
+        @test TelemetryCore.wide_encoding(path) == true
+        @test_throws "not UTF-8 text" TelemetryCore.csv_header(path)
+
         # A gzipped series: its raw bytes hold NUL bytes, the parser reads it
         # after decompression.
         packed = joinpath(dir, "packed.csv.gz")
@@ -2876,12 +2882,17 @@ end
     )
     # A year of nine digits passes the range of DateTime and comes back near
     # 2034: it is judged as written. So is a year of five digits.
-    @test_throws "[CONFIG] x = 584556084-01-01T00:00:00 writes its year with more than four digits" TelemetryCore.parsed_datetime(
+    @test_throws "[CONFIG] x = 584556084-01-01T00:00:00 writes its year with a sign or with more than four digits" TelemetryCore.parsed_datetime(
         "584556084-01-01T00:00:00",
         "x",
     )
-    @test_throws "[CONFIG] x = 02035-01-01T00:00:00 writes its year with more than four digits" TelemetryCore.parsed_datetime(
+    @test_throws "[CONFIG] x = 02035-01-01T00:00:00 writes its year with a sign or with more than four digits" TelemetryCore.parsed_datetime(
         "02035-01-01T00:00:00",
+        "x",
+    )
+    # The parser reads a sign; the year is judged as written.
+    @test_throws "[CONFIG] x = +2035-01-01T00:00:00 writes its year with a sign or with more than four digits" TelemetryCore.parsed_datetime(
+        "+2035-01-01T00:00:00",
         "x",
     )
     @test TelemetryCore.parsed_datetime(DateTime(2035), "x") == DateTime(2035)

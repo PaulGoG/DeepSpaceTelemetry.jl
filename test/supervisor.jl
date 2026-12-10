@@ -2284,5 +2284,87 @@ end
         # The table is written with the whole year.
         @test "10020-07-25T10:00:00.0,SCHEDULED,gap_end" in
               readlines(joinpath(run_dir, "events_tx.csv"))
+        # The gap table, rebuilt from the transmit log, and the hole feed, written
+        # live by the emitter, hold the same gap (rows 259 201 to 1 008 000 259 200).
+        resume = DateTime(2035, 1, 1, 18) + Hour(70_000_000)
+        for name in (joinpath("masks", "gaps.csv"), "holes.csv")
+            table = TelemetryCore.read_table(joinpath(run_dir, name))
+            row = only(eachrow(table[table.Cause .== "scheduled", :]))
+            @test row.RowFirst == 259_201
+            @test row.RowLast == 1_008_000_259_200
+            @test row.ContentStart == DateTime(2035, 1, 1, 18)
+            @test row.ContentEnd == resume
+        end
+        @test isempty(Masks.hole_feed_excess(run_dir))
+    end
+end
+
+@testset "A run whose record leaves the years 0000 to 9999" begin
+    # One mission day of deterministic_1d on the tick clock (6 h of initial
+    # downtime, batches of 10 min) starting on the last day of the year 9999 and
+    # on the first day of the year 0000: the payload origin of the second lies in
+    # the year -0001.
+    cases = (
+        (
+            label = "late",
+            start_sim_time = "9999-12-31T12:00:00",
+            origin = DateTime(9999, 12, 31, 6),
+        ),
+        (
+            label = "early",
+            start_sim_time = "0000-01-01T03:00:00",
+            origin = DateTime(0, 1, 1, 3) - Hour(6),
+        ),
+    )
+    for case in cases
+        mktempdir() do root
+            scenario =
+                joinpath(TelemetryCore.PROJECT_ROOT[], "scenarios", "deterministic_1d.toml")
+            cfg = TelemetryCore.tick_configuration(TelemetryCore.load_config(scenario))
+            cfg["simulation"]["start_sim_time"] = case.start_sim_time
+            cfg["post_processing"] =
+                Dict{String,Any}("session_figures" => false, "state_raster" => false)
+            run_id = "TEST_RUN_record_$(case.label)_pid$(getpid())"
+            run_dir = with_logger(NullLogger()) do
+                Supervisor.run_mission(
+                    cfg;
+                    run_id = run_id,
+                    orig_stdout = devnull,
+                    figures = false,
+                    data_root = root,
+                )
+            end
+            origin = case.origin
+            start = DateTime(cfg["simulation"]["start_sim_time"])
+            @test isfile(joinpath(run_dir, "RUN_COMPLETE"))
+            @test !isfile(joinpath(run_dir, "component_events.csv"))
+            # The record is read back as it was written.
+            @test Supervisor.mission_ended(
+                run_dir,
+                TelemetryCore.load_clock_anchor(run_dir),
+            )
+            tx = TelemetryCore.read_table(joinpath(run_dir, "events_tx.csv"))
+            # The first batch is finalized ten minutes after the origin.
+            @test first(tx.SimTime) == origin + Minute(10)
+            @test maximum(tx.SimTime) > start + Hour(23)
+            profile = TelemetryCore.read_table(joinpath(run_dir, "mission_profile.csv"))
+            @test issorted(profile.SimTime)
+            @test first(profile.SimTime) == start
+            @test last(profile.SimTime) > start + Hour(23)
+            spans = TelemetryCore.read_table(joinpath(run_dir, "label_spans.csv"))
+            span = only(eachrow(spans[spans.Class .== "initial_downtime", :]))
+            @test span.ContentStart == origin
+            @test span.ContentEnd == start
+            # The text of the files holds the whole year.
+            if case.label == "late"
+                @test any(
+                    l -> startswith(l, "10000-01-01T"),
+                    readlines(joinpath(run_dir, "mission_profile.csv")),
+                )
+            else
+                @test readlines(joinpath(run_dir, "events_tx.csv"))[2] ==
+                      "-0001-12-31T21:10:00.0,ARCH_batch_1,gen"
+            end
+        end
     end
 end

@@ -169,7 +169,7 @@ by a space, or empty for a column without a name; it enters the message with
 the header as the parser counts it: converted, it would enter the payload as
 an infinite sample. `NaN` and infinite cells are passed on as the parser
 reads them, a literal beyond the range of `Float64` among them. A cell of
-7·10⁻⁴⁶ or less in magnitude rounds to zero, and one below 1.1754944·10⁻³⁸ to a
+7·10⁻⁴⁶ or less in magnitude rounds to zero, and one below 1.1754942807573643·10⁻³⁸ to a
 subnormal `Float32` of fewer digits; neither is reported. A column of `true`
 and `false` gives ones and zeros.
 """

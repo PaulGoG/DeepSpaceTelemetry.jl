@@ -2026,8 +2026,9 @@ with a `[CONFIG]` error naming `name`. So is an instant outside the years
 0000 to 9999, which a string can hold: the spans of the configuration, each
 below 2⁵³ ms, are added to these instants, and the sum stays within the
 range of `DateTime` for them. The year of a string is also judged as
-written: one of more than four digits is refused, since a year of nine
-digits can pass the range of `DateTime` and come back as one of four.
+written: one with a sign, or of more than four digits, is refused, since a
+year of nine digits can pass the range of `DateTime` and come back as one of
+four.
 """
 function parsed_datetime(v, name::String)
     instant = if v isa DateTime
@@ -2047,7 +2048,7 @@ function parsed_datetime(v, name::String)
     0 <= Dates.year(instant) <= 9999 ||
         config_error("[CONFIG] $name = $v lies outside the years 0000 to 9999.")
     (v isa AbstractString && !occursin(r"^\s*[0-9]{1,4}-", v)) && config_error(
-        "[CONFIG] $name = $v writes its year with more than four digits: an instant lies within the years 0000 to 9999.",
+        "[CONFIG] $name = $v writes its year with a sign or with more than four digits: an instant lies within the years 0000 to 9999, written with four digits at most.",
     )
     return instant
 end
