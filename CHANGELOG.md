@@ -6,6 +6,87 @@ Notable changes to DeepSpaceTelemetry. The format follows
 
 ## [Unreleased]
 
+Corrections of the minors that the review of 3.6.1 left open. The run
+products of the twelve shipped scenarios are unchanged. The changes concern
+configurations and inputs that are now refused by name where they ended in
+an error of the runtime, entered the payload otherwise than they were
+written, or passed a budget they exceed.
+
+### Fixed
+- A configuration value that becomes an instant or a period of the mission
+  clock is refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days,
+  9.0·10¹² s), as the contact and low-latency durations have been since
+  3.6.1: `simulation.mission_days`, `mission_wall_seconds` and its product
+  with `speed_up`, `initial_downtime_days`,
+  `telemetry.onboard_capacity_days`, the round-trip light time of
+  `telemetry.range_million_km`, the span of a batch
+  (`physics.batch_size × segment_duration_sec`), `retention.grace_hours`,
+  `ground.processing_latency_hours`, `post_processing.alert_lookback_hours`
+  and `delivery_requirement_hours`, and the `start_day`, the
+  `duration_hours` and, for a link event, the `recovery_hours` of a
+  disruption event. Beyond 2⁶³ ms such a value ended in an `InexactError`:
+  in the validation, in the mission plan after the validation had accepted
+  the configuration (the events), in the receiver (a range whose light time
+  is infinite), or in the metrology tables after the run (the two
+  post-processing spans). `ground.processing_latency_hours` must now be
+  finite, and `retention.log_rotate_mb` is refused from 2⁵³ bytes on.
+- An integer key whose value does not fit 64 bits is refused by its key.
+  The TOML parser reads such a literal as a wider integer, and from 2⁶³ on
+  every integer key (`physics.batch_size`,
+  `simulation.rng_seed`, `telemetry.max_inflight_batches`,
+  `packet_loss.max_retries`, `supervision.max_restarts`,
+  `storage.max_file_count`, `post_processing.session_figures_max`, the row
+  indices of `[[labels]]`) ended in an `InexactError`.
+- A batch of 2⁶³ payload rows or more (`physics.batch_size` times the
+  samples of a segment) is refused by the validation: the row count of a
+  batch, an integer product, wrapped.
+- The storage estimate takes two products in floating point that it took
+  as integers. With `packet_loss.max_retries = 4611686018427387904` the
+  product with the batch count wrapped: the event logs of a run of 60
+  batches were estimated at 19 kB and the run passed the disk budget; the
+  largest 64-bit integer ended in an `InexactError`. From about 1.5·10⁹
+  batches on the product of metrics rows and batches wrapped: for 20 days
+  of batches of 1 ms the replay RAM came out negative and passed its
+  budget, and the budget of the figure stage refused the run in its place.
+  Both are now estimated, and refused over their budgets.
+- A contact pass, a row of a contact-schedule CSV, a low-latency period or
+  the period a marker triggers whose duration rounds to 0 ms (half a
+  millisecond, 1.4·10⁻⁷ h, or less) is refused by its key. It was taken as
+  a window that opens and closes at one instant. The delay of a triggered
+  period may still round to zero.
+- An external series in UTF-16 or UTF-32 is refused by the validation, under
+  `physics.external_data_path`, as not UTF-8 text. Its header, read as text
+  with NUL characters in it, passed the validation under the default column
+  list, and the run stopped before its start with
+  "Symbol name may not contain \0".
+- A finite value of an external series that `Float32` does not hold, beyond
+  3.4·10³⁸ in magnitude, is refused with its column and its data row. It
+  entered the payload as an infinite sample. `NaN` and infinite cells
+  written as such are passed on as before, as is a literal beyond the range
+  of `Float64`, which the parser reads as infinite; a value below the least
+  `Float32` rounds to zero; and a column of `true` and `false` gives ones
+  and zeros.
+- `VirtualInstrument.read_external_series` refuses a column name listed
+  twice, as the configuration does. A direct call returned the column twice.
+- The error of the provenance stamp for an external series that the parser
+  cannot count names `physics.external_data_path`. A row with more or fewer
+  fields than the header passes the validation, which reads the header, and
+  is met there.
+- The log line on the coverage of an external series counts from the
+  payload origin and says so. It gave days from the payload origin as
+  mission days: after an initial downtime of one day, a series of 1.5 days
+  was said to be padded with zeros "from day 1.5 on", which is mission day
+  0.5.
+- The log line of a settlement that withdraws its sentinel no longer gives
+  the end of the supervisor as the cause: the settlement finds the other
+  terminal sentinel and cannot tell which process left it.
+
+### Changed
+- The call of `scripts/postprocessing/complete_run.jl` is judged by
+  `Supervisor.complete_run_command`, which returns the exit status. The
+  arguments, the messages and the statuses of the script are unchanged; the
+  three statuses are now under test.
+
 ## [3.6.1] - 2026-12-08
 
 Corrections from a review of the changes of 3.4.0 to 3.6.0, and of two

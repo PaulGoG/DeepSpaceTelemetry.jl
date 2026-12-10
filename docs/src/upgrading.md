@@ -19,6 +19,30 @@ and 1.12 on Linux. Defects are reported as issues of the
 [repository](https://github.com/PaulGoG/DeepSpaceTelemetry.jl/issues), with the
 run's `descriptor.toml` where a run is involved.
 
+## From 3.6.1 to 3.6.2
+
+The run-directory contract, the configuration schema and the scripts are
+unchanged, and so are the run products of the twelve shipped scenarios.
+Configurations and inputs that 3.6.1 stopped on with an error of the
+runtime, or took otherwise than they were written, are refused with a
+`[CONFIG]` error that names the key.
+
+| 3.6.1 | 3.6.2 |
+|---|---|
+| a duration of 2⁶³ ms or more ends in an `InexactError`: the mission span, the initial downtime, the recorder capacity and the grace time in the validation; an event's onset, duration or recovery in the mission plan; the look-back and the delivery requirement in the metrology tables, after the run; a range whose round-trip light time is infinite in the receiver. Between 2⁵³ and 2⁶³ ms the value is taken as Float64 holds it, in steps of 2 ms or more | refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s), as contact durations since 3.6.1; `ground.processing_latency_hours` must be finite; `retention.log_rotate_mb` is below 2⁵³ bytes |
+| an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
+| a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
+| a contact pass, a schedule row, a low-latency period or a triggered period shorter than half a millisecond is a window of no length | refused by its key |
+| `packet_loss.max_retries` near the end of the integer range, or a run of about 1.5·10⁹ batches or more, passes a storage budget on a product that wrapped | estimated, and refused over the budget |
+| an external series in UTF-16 or UTF-32 passes the validation under the default column list and stops the run before its start with "Symbol name may not contain \0" | refused by the validation as not UTF-8 text |
+| a finite value of an external series beyond 3.4·10³⁸ in magnitude enters the payload as an infinite sample | refused with its column and data row; repeat |
+| `VirtualInstrument.read_external_series` returns a column twice for a name listed twice | refused, as by the configuration |
+| the log says that an external series covers so many "mission days", counted from the payload origin | "days of payload", from the payload origin |
+
+A run made from an external series with a finite value beyond the range of
+`Float32` holds infinite samples at those rows and should be repeated from a
+corrected series.
+
 ## From 3.6.0 to 3.6.1
 
 The run-directory contract, the configuration schema and the arguments of
