@@ -16,8 +16,9 @@ that read a configuration, which also read the snapshot of a finished run: a
 run directory whose snapshot holds such a value is read with the same error
 by the stage that needs it (upgrade notes). The bounds on the rows of a
 batch, on label and marker rows and on the row of the end of a gap in
-generation, and the refusal of a mission or a daily window that rounds to
-nothing, are those of the validation of a live configuration.
+generation, the refusal of a mission that rounds to nothing and that of a
+season period without a finite phase are those of the validation of a live
+configuration.
 
 ### Fixed
 - A configuration value that becomes an instant or a period of the mission
@@ -135,29 +136,32 @@ nothing, are those of the validation of a live configuration.
   the end of the supervisor as the cause: the settlement finds the other
   terminal sentinel and cannot tell which process left it.
 - A gap in generation (a disruption event with `affects = "generation"`)
-  that starts within the mission and whose end, rounded up to the segment
-  grid, lies 2⁶³ payload rows or more after the payload origin is refused by
-  the validation. The emitter logs that end when the gap opens, and the hole
-  feed and the gap table record its row. A gap of 2.4·10⁹ h at 1.1·10⁶ Hz
-  passed the validation, and the run stopped at its start with an
-  `InexactError`, its directory left with `RUN_ABORTED`. Below that count
-  the run completes as before; a row beyond 2⁵³ is exact to the last place
-  of a Float64 (1024 rows near 2⁶³).
+  that the emitter can reach and whose end, taken one segment later, lies
+  2⁶³ payload rows or more after the payload origin is refused by the
+  validation. The emitter opens a gap when its content clock stands in it,
+  logs the end of the gap, rounded up to the segment grid, at once, and
+  sets its clock there, where the next gap may open in turn, also one that
+  starts after the end of the mission; the hole feed and the gap table
+  record the row of each end. A gap is in reach when it starts no later than
+  one segment after the end of the mission, or than the end of an earlier
+  gap in reach. A gap of 2.4·10⁹ h at 1.1·10⁶ Hz passed the validation, and
+  the run stopped at its start with an `InexactError`, its directory left
+  with `RUN_ABORTED`, whether or not the gap could open. Below that count
+  the run completes, with the ends of its gaps written in whole years; a
+  row beyond 2⁵³ is exact to the last place of a Float64 (1024 rows near
+  2⁶³). The warning that an event after the end of the mission never fires
+  is not given for a gap in reach, which is announced as such.
 - A mission span that rounds to 0 ms (half a millisecond, 5.8·10⁻⁹ days, or
   less) is refused by the validation. It passed, and the run stopped when
   its clock was made, with a `[CLOCK]` error, after its directory existed.
-- Under the daily generator a `telemetry.session_duration_hours` that
-  rounds to 0 s (half a second, 1.39·10⁻⁴ h, or less) is refused by the
-  validation. It gave a daily window of no length, a mission without
-  contact.
 - A `contacts.season_period_days` so short that the seasonal phase
-  overflows on some day of a year is refused by its key, where the daily
-  generator applies a seasonal extension: below 2π d / 1.8·10³⁰⁸ days, d
+  overflows on some day of a year is refused by the validation, where the
+  daily generator applies a seasonal extension: below 2π d / 1.8·10³⁰⁸ days, d
   the largest distance of a day of the year from
   `contacts.season_peak_day_of_year` (6.8·10⁻³⁰⁶ days for the default peak
   day, 1.28·10⁻³⁰⁵ at most). The validation ended in a `DomainError` when a
   day it evaluated lay that far from the peak day, and accepted the
-  configuration otherwise.
+  configuration otherwise. The snapshot of a finished run is read as it ran.
 - `Metrology.alert_latency_table` walks its look-back grid as far as the
   record reaches. It walked the whole grid asked: at
   `post_processing.alert_lookback_hours = 100000` over batches of 3 min, two
@@ -174,6 +178,11 @@ nothing, are those of the validation of a live configuration.
   the disk estimate as a negative size.
 
 ### Changed
+- Under the daily generator the validation warns of a
+  `telemetry.session_duration_hours` that rounds to 0 s (half a second,
+  1.39·10⁻⁴ h, or less): the daily window then has no length on a date
+  where neither the seasonal extension nor an exception gives it one. The
+  configuration is taken as before.
 - The call of `scripts/postprocessing/complete_run.jl` is judged by
   `Supervisor.complete_run_command`, which returns the exit status. The
   arguments, the messages and the statuses of the script are unchanged; the

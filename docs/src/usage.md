@@ -45,13 +45,13 @@ Three durations are not held to that grid: `telemetry.onboard_capacity_days`,
 which is counted in batches, `ground.processing_latency_hours`, which
 annotates one figure, and the recovery of an event that affects the
 generation, which is not used. A contact pass or a low-latency period lasts
-at least 1 ms after rounding to the millisecond, the mission as well, and
-the daily window of `[telemetry]` at least 1 s after rounding to the second. An instant of the configuration lies within the years
+at least 1 ms after rounding to the millisecond, the mission as well; a
+daily window of `[telemetry]` that rounds to 0 s is taken with a warning. An instant of the configuration lies within the years
 0000 to 9999, its year written without a sign and with four digits at most;
 the end of a `[[labels]]` span, the instant of the row after its last, lies
 less than 2⁵³ ms after the payload origin, a marker fewer than 2⁵³ payload
-rows from it, and the end of a gap in generation that starts within the
-mission fewer than 2⁶³ payload rows after it. Where the daily generator
+rows from it, and the end of a gap in generation that the emitter can
+reach, taken one segment later, fewer than 2⁶³ payload rows after it. Where the daily generator
 applies a seasonal extension, `contacts.season_period_days` is long enough
 for the seasonal phase to be finite on every day of a year (about 10⁻³⁰⁵
 days). An integer key holds an integer
