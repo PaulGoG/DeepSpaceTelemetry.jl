@@ -1,5 +1,6 @@
 # DeepSpaceTelemetry scenario "deterministic_1d": one mission day on the tick clock on the physical rate pair, 1 % Bernoulli loss, 6 h backlog, no disruptions.
 # Run with:  julia scripts/run_full_sim.jl [RUN_ID] scenarios/deterministic_1d.toml
+# Durations lie on the millisecond grid: below 2^53 ms (2.5e9 h, 1.04e8 days, 9.0e12 s); a contact pass or a low-latency period lasts at least 1 ms. Integer keys hold 64-bit integers.
 
 [simulation]
 mode = "tick"                        # Mission clock. One of: "wall" | "tick".

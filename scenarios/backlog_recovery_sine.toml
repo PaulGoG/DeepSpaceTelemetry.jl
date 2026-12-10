@@ -1,5 +1,6 @@
 # DeepSpaceTelemetry scenario "backlog_recovery_sine": backlog recovery: 7 days, 60 batches/h under a sine profile, 10 % Bernoulli loss, 3-day backlog, no disruptions.
 # Run with:  julia scripts/run_full_sim.jl [RUN_ID] scenarios/backlog_recovery_sine.toml
+# Durations lie on the millisecond grid: below 2^53 ms (2.5e9 h, 1.04e8 days, 9.0e12 s); a contact pass or a low-latency period lasts at least 1 ms. Integer keys hold 64-bit integers.
 
 [simulation]
 speed_up = 3600.0                    # Mission seconds per wall second; wall mode only. SAFE: > 0.

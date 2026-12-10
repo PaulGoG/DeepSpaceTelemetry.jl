@@ -1,5 +1,6 @@
 # DeepSpaceTelemetry scenario "long_30d_seasonal": long horizon: 30 days from 20 July at 7200× on the physical rate pair with the seasonal window, missed and shortened passes, a 12-day contact gap, five disruptions, two markers.
 # Run with:  julia scripts/run_full_sim.jl [RUN_ID] scenarios/long_30d_seasonal.toml
+# Durations lie on the millisecond grid: below 2^53 ms (2.5e9 h, 1.04e8 days, 9.0e12 s); a contact pass or a low-latency period lasts at least 1 ms. Integer keys hold 64-bit integers.
 
 [simulation]
 speed_up = 7200.0                    # Mission seconds per wall second; wall mode only. SAFE: > 0.
