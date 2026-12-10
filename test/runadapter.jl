@@ -306,6 +306,19 @@
             @test length(quiet(cursor)) == 2
             @test cursor.offset == filesize(rx_path) && cursor.rows == 2
             @test isempty(quiet(cursor))
+            # Ended run: a last row whose instant lies after the year 9999, or
+            # before the year 0000, is complete in the form the tables write.
+            for (text, instant) in (
+                ("10020-07-25T10:00:00.0", DateTime(10020, 7, 25, 10)),
+                ("-0005-01-01T00:00:00.0", DateTime(-5)),
+            )
+                write(
+                    rx_path,
+                    header * "\n" * row1 * "\n" * text * ",LIVE_batch_2,ingested,0",
+                )
+                kept = quiet(ended)
+                @test length(kept) == 2 && kept[2].sim_time == instant
+            end
             # Ended run: a last row cut inside a field is left out, once.
             for tail in (
                 "2035-01-01T06:08:00.0",
