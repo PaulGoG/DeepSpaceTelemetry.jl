@@ -534,14 +534,18 @@ end
 
         # A finite value that Float32 does not hold is refused, with its row.
         path = written("beyond_1.csv", "Amplitude\n1.0\n1e39\n")
-        refused_with(
+        err = refused_with(
             path,
-            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 2 (1.0e39)",
+            "[CONFIG] External data column Amplitude in $path holds a value beyond the range of Float32 at data row 2 (1.0e39)",
+        )
+        @test endswith(
+            err.msg,
+            "the largest Float32 is 3.4028235$(Char(0x00b7))10$(Char(0x00b3))$(Char(0x2078)).",
         )
         path = written("beyond_2.csv", "Amplitude\n-1e39\n1.0\n")
         refused_with(
             path,
-            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 1 (-1.0e39)",
+            "[CONFIG] External data column Amplitude in $path holds a value beyond the range of Float32 at data row 1 (-1.0e39)",
         )
         path = written("beyond_3.csv", "A,B\n1,2\n3,3.5e38\n")
         refused_with(
@@ -552,13 +556,37 @@ end
         path = written("beyond_4.csv", "Amplitude\n1\n" * "1" * "0"^40 * "\n")
         refused_with(
             path,
-            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 2 (",
+            "[CONFIG] External data column Amplitude in $path holds a value beyond the range of Float32 at data row 2 (",
+        )
+        # Without a column Amplitude the first column is read, and the message
+        # names it as the header does; an unnamed column is not named.
+        path = written("beyond_5.csv", "Flux\n1.0\n1e39\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column Flux in $path holds a value beyond the range of Float32 at data row 2 (1.0e39)",
+        )
+        path = written("beyond_6.csv", ",B\n1e39,2\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column in $path holds a value beyond the range of Float32 at data row 1 (1.0e39)",
+        )
+        # Just beyond the largest Float32.
+        path = written("beyond_7.csv", "Amplitude\n1.0\n3.4028236e38\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column Amplitude in $path holds a value beyond the range of Float32 at data row 2 (3.4028236e38)",
         )
 
         # Values that are read.
         path = written("read_1.csv", "Amplitude\n3.4e38\n-3.4e38\n")
         @test column(path) == Float32[3.4e38, -3.4e38]
-        # Below the least Float32 a value rounds to zero.
+        # The ends of the range: the largest Float32 is kept.
+        path = written("read_1b.csv", "Amplitude\n3.4028235e38\n-3.4028235e38\n")
+        @test column(path) == Float32[floatmax(Float32), -floatmax(Float32)]
+        # A subnormal is kept; half the least Float32 and less rounds to zero.
+        path = written("read_1c.csv", "Amplitude\n1e-40\n7.1e-46\n7.0e-46\n")
+        @test column(path) == Float32[Float32(1e-40), nextfloat(0.0f0), 0.0f0]
+        # A value below half the least Float32 rounds to zero.
         path = written("read_2.csv", "Amplitude\n1.0\n1e-50\n")
         @test column(path) == Float32[1.0, 0.0]
         # 2^24 + 1 rounds to 2^24.
@@ -597,5 +625,10 @@ end
         )
         err = refused_with(path, "[CONFIG] Failed to parse external data CSV at $path")
         @test occursin("not UTF-8 text", err.msg)
+        # A name listed twice is refused before the file is read.
+        @test_throws "must be unique" VirtualInstrument.read_external_series(
+            path,
+            ["A", "A"],
+        )
     end
 end

@@ -160,15 +160,18 @@ end
 """
     payload_samples(column::AbstractVector{<:Real}, label::String, path::String) -> Vector{Float32}
 
-The cells of a numeric column of the external series as `Float32` samples.
-`label` is empty for the default column and, for a listed column, its name
-preceded by a space; it enters the message with `path`. A finite cell that
-`Float32` does not hold, beyond 3.4·10³⁸ in magnitude, is a `[CONFIG]` error
-that names its data row, the row under the header as the parser counts it:
-converted, it would enter the payload as an infinite sample. `NaN` and
-infinite cells are passed on as the parser reads them, a literal beyond the
-range of `Float64` among them; a cell below the least `Float32` in magnitude
-rounds to zero; and a column of `true` and `false` gives ones and zeros.
+The cells of a numeric column of the external series as `Float32` samples,
+each rounded to the nearest one. `label` is the name of the column preceded
+by a space, or empty for a column without a name; it enters the message with
+`path`. A finite cell that rounds to an infinite `Float32`, from
+3.4028235677973366·10³⁸ in magnitude on (the largest `Float32` is
+3.4028235·10³⁸), is a `[CONFIG]` error that names its data row, the row under
+the header as the parser counts it: converted, it would enter the payload as
+an infinite sample. `NaN` and infinite cells are passed on as the parser
+reads them, a literal beyond the range of `Float64` among them. A cell of
+7·10⁻⁴⁶ or less in magnitude rounds to zero, and one below 1.2·10⁻³⁸ to a
+subnormal `Float32` of fewer digits; neither is reported. A column of `true`
+and `false` gives ones and zeros.
 """
 function payload_samples(column::AbstractVector{<:Real}, label::String, path::String)
     samples = Vector{Float32}(column)
@@ -177,7 +180,7 @@ function payload_samples(column::AbstractVector{<:Real}, label::String, path::St
         eachindex(column, samples),
     )
     row === nothing || TelemetryCore.config_error(
-        "[CONFIG] External data column$label in $path holds a value beyond the range of Float32 at data row $row ($(column[row])): a sample is below 3.4·10³⁸ in magnitude.",
+        "[CONFIG] External data column$label in $path holds a value beyond the range of Float32 at data row $row ($(column[row])): the largest Float32 is 3.4028235·10³⁸.",
     )
     return samples
 end
@@ -253,8 +256,10 @@ function read_external_series(ext_path::String, columns::Vector{String} = String
         eltype(column) <: Real || TelemetryCore.config_error(
             "[CONFIG] External data column in $resolved must be numeric with no missing values (got eltype $(eltype(column))).",
         )
+        # The message names the column as its header does.
+        label = isempty(header[place]) ? "" : " " * header[place]
         return (
-            reshape(payload_samples(column, "", resolved), :, 1),
+            reshape(payload_samples(column, label, resolved), :, 1),
             [TelemetryCore.PAYLOAD_COLUMN_DEFAULT],
         )
     end
