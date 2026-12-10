@@ -15,8 +15,9 @@ counts, integers and the years of an instant are enforced by the functions
 that read a configuration, which also read the snapshot of a finished run: a
 run directory whose snapshot holds such a value is read with the same error
 by the stage that needs it (upgrade notes). The bounds on the rows of a
-batch and on label and marker rows are those of the validation of a live
-configuration.
+batch, on label and marker rows and on the row of the end of a gap in
+generation, and the refusal of a mission or a daily window that rounds to
+nothing, are those of the validation of a live configuration.
 
 ### Fixed
 - A configuration value that becomes an instant or a period of the mission
@@ -116,9 +117,9 @@ configuration.
   `false` gives ones and zeros.
 - A series that the reader refuses when it ingests it (a column that holds
   no numbers, a value beyond `Float32`) stops the run before its directory
-  is made: the payload is read first. The run stopped with the same error
-  after the directory existed and left it behind with `RUN_ABORTED`, its
-  snapshots and three logs.
+  is made: the payload is read first. On 3.6.1 a column that holds no
+  numbers stopped the run with the same error after the directory existed,
+  and left it behind with `RUN_ABORTED`, its snapshots and three logs.
 - `VirtualInstrument.read_external_series` refuses a column name listed
   twice, as the configuration does. A direct call returned the column twice.
 - The error of the provenance stamp for an external series that the parser
@@ -133,14 +134,70 @@ configuration.
 - The log line of a settlement that withdraws its sentinel no longer gives
   the end of the supervisor as the cause: the settlement finds the other
   terminal sentinel and cannot tell which process left it.
+- A gap in generation (a disruption event with `affects = "generation"`)
+  that starts within the mission and whose end, rounded up to the segment
+  grid, lies 2⁶³ payload rows or more after the payload origin is refused by
+  the validation. The emitter logs that end when the gap opens, and the hole
+  feed and the gap table record its row. A gap of 2.4·10⁹ h at 1.1·10⁶ Hz
+  passed the validation, and the run stopped at its start with an
+  `InexactError`, its directory left with `RUN_ABORTED`. Below that count
+  the run completes as before; a row beyond 2⁵³ is exact to the last place
+  of a Float64 (1024 rows near 2⁶³).
+- A mission span that rounds to 0 ms (half a millisecond, 5.8·10⁻⁹ days, or
+  less) is refused by the validation. It passed, and the run stopped when
+  its clock was made, with a `[CLOCK]` error, after its directory existed.
+- Under the daily generator a `telemetry.session_duration_hours` that
+  rounds to 0 s (half a second, 1.39·10⁻⁴ h, or less) is refused by the
+  validation. It gave a daily window of no length, a mission without
+  contact.
+- A `contacts.season_period_days` so short that the seasonal phase
+  overflows on some day of a year is refused by its key, where the daily
+  generator applies a seasonal extension: below 2π d / 1.8·10³⁰⁸ days, d
+  the largest distance of a day of the year from
+  `contacts.season_peak_day_of_year` (6.8·10⁻³⁰⁶ days for the default peak
+  day, 1.28·10⁻³⁰⁵ at most). The validation ended in a `DomainError` when a
+  day it evaluated lay that far from the peak day, and accepted the
+  configuration otherwise.
+- `Metrology.alert_latency_table` walks its look-back grid as far as the
+  record reaches. It walked the whole grid asked: at
+  `post_processing.alert_lookback_hours = 100000` over batches of 3 min, two
+  million steps and 256 MB of allocations for a table of seven rows; a
+  look-back at the bound of a duration over batches of 10 min is a grid of
+  1.5·10¹⁰ steps. The table is unchanged.
+- A number given as an integer literal beyond the range of Float64 is
+  infinite to a key that must be finite, and refused. The test ran before
+  the conversion, and `telemetry.sigmoid_steepness` took such a literal as
+  an infinite steepness.
+- The storage estimate takes the payload bytes in floating point. Samples
+  times columns, as integers, wrapped from 2⁶³ on (more than 1024 listed
+  columns at the largest run the estimate counts), and the payload entered
+  the disk estimate as a negative size.
 
 ### Changed
 - The call of `scripts/postprocessing/complete_run.jl` is judged by
   `Supervisor.complete_run_command`, which returns the exit status. The
   arguments, the messages and the statuses of the script are unchanged; the
-  three statuses are now under test.
+  three statuses of the function are now under test, the script being one
+  call of it.
 - `Supervisor.execute_mission!` takes the payload instrument its caller
-  built (`payload`), and builds it as before when none is given.
+  built (`payload`), and builds it as before when none is given. An
+  instrument on another origin or sampling grid than the plan's, or one
+  already advanced, is refused before anything is written.
+- The suite tests `ChannelEffects.transfer_completion` on paths it did not
+  reach: across the two-day chunks of the window look-up, for a shaped pass
+  inside a low-latency period, in the edges of a `sigmoid` pass and in a
+  piece that starts inside a `gaussian` pass, each against a closed form or
+  a Simpson rule, and for a piece that the quadrature does not resolve
+  within its cap on evaluations, where it warns once and returns its
+  estimate (sixty overlapping recovery ramps in one hour: the integral
+  within 3·10⁻⁷ s, the instants within 0.3 ms; forty ramps reach the cap,
+  twenty do not). The cap on the iterations of the root search was not
+  reached by any configuration tried and stays untested.
+- The benchmark suite times one transfer per pass profile (`transfer`
+  group). On a Core Ultra 7 155H under Julia 1.13.5 a transfer of 196 s of
+  work two hours into an 8 h pass costs 4 µs (`flat`), 6 µs (`sine`), 11 µs
+  (`gaussian`) and 15 µs (`sigmoid`) in the median, and 11 µs when the next
+  `sine` pass completes it.
 
 ## [3.6.1] - 2026-12-08
 

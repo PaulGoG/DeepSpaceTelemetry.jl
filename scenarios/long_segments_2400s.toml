@@ -1,10 +1,10 @@
 # DeepSpaceTelemetry scenario "long_segments_2400s": long segments: 7 days on the physical rate pair with 2400 s segments, 1 % Bernoulli loss, no disruptions.
 # Run with:  julia scripts/run_full_sim.jl [RUN_ID] scenarios/long_segments_2400s.toml
-# Durations lie on the millisecond grid: below 2^53 ms (2.5e9 h, 1.04e8 days, 9.0e12 s); a contact pass or a low-latency period lasts at least 1 ms. Integer keys hold 64-bit integers.
+# Durations of the mission clock lie on the millisecond grid: below 2^53 ms (2.5e9 h, 1.04e8 days, 9.0e12 s); a mission, a contact pass or a low-latency period lasts at least 1 ms. Integer keys hold 64-bit integers.
 
 [simulation]
 speed_up = 3600.0                    # Mission seconds per wall second; wall mode only. SAFE: > 0.
-start_sim_time = "2035-01-01T06:00:00" # Mission epoch. SAFE: ISO-8601 datetime.
+start_sim_time = "2035-01-01T06:00:00" # Mission epoch. SAFE: ISO-8601 datetime, years 0000 to 9999 written with four digits at most.
 mission_wall_seconds = 168.0         # Wall-clock simulation span [s]; wall mode only. SAFE: > 0.
 initial_downtime_days = 1.0          # Pre-populated blind-spot backlog [days]. SAFE: >= 0.
 rng_seed = 11                        # Seed of the packet-loss channel. SAFE: integer.
@@ -22,11 +22,11 @@ max_restarts = 3                     # Relaunch budget per component when policy
 enabled = false                      # Delivered payload pruning flag. One of: true | false.
 grace_hours = 24.0                   # Minimum payload retention window [h]. SAFE: > 0.
 high_watermark_gb = 1.5              # Prunable payload size threshold [GiB]. SAFE: (0, max_storage_gb].
-log_rotate_mb = 64.0                 # Log file rotation limit [MiB]. SAFE: > 0.
+log_rotate_mb = 64.0                 # Log file rotation limit [MiB]. SAFE: > 0, below 8.6e9.
 
 [telemetry]
 session_start = "08:00:00"           # Daily DSN window start time. SAFE: HH:MM:SS format.
-session_duration_hours = 8.0         # Daily DSN window duration [h]. SAFE: (0, 24].
+session_duration_hours = 8.0         # Daily DSN window duration [h]. SAFE: (0, 24], at least 1 s after rounding to the second.
 downlink_kbps = 230.0                # Downlink data rate [kbit/s]; with onboard_data_rate_kbps, exclusive of max_batches_per_hour. SAFE: > 0.
 onboard_data_rate_kbps = 75.0        # On-board data production rate [kbit/s]. SAFE: > 0.
 bandwidth_profile = "flat"           # Downlink profile. One of: "sine" | "sigmoid" | "gaussian" | "flat".
