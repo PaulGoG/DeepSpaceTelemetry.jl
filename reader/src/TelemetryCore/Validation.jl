@@ -304,9 +304,11 @@ function validate_config(cfg::AbstractDict)
         (key, row) in
         (("label_start_index", span.row_first), ("label_end_index", span.row_last))
 
-        offset_sec = Float64(row) / physics.sample_rate
-        1000 * offset_sec < last_offset_ms || config_error(
-            "[CONFIG] labels[$i].$key = $row lies $offset_sec s after the payload origin ($origin) at physics.sample_rate = $(physics.sample_rate) Hz, beyond the year 9999: the tables of a run hold years of four digits.",
+        # Rounded to the millisecond as the instant of the row is
+        # (`payload_row_time`), so that what passes here can be written.
+        offset_ms = round(1000.0 * row / physics.sample_rate)
+        offset_ms < last_offset_ms || config_error(
+            "[CONFIG] labels[$i].$key = $row lies $(offset_ms / 1000) s after the payload origin ($origin) at physics.sample_rate = $(physics.sample_rate) Hz, beyond the year 9999: the tables of a run hold years of four digits.",
         )
     end
     for marker in event_marker_settings(cfg)

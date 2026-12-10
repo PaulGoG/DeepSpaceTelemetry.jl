@@ -2807,6 +2807,28 @@ end
         err.msg,
         "[CONFIG] labels[1].label_start_index = 10000000000000000 lies 2.5e15 s after the payload origin (2035-01-01T06:00:00)",
     )
+    # At 4000 Hz a row is a quarter of a millisecond, and the instant of a
+    # row is rounded to the millisecond. The row a quarter of a millisecond
+    # before the year 10000 rounds into it and is refused; the one three
+    # quarters before it stays in the year 9999.
+    fine(last) = (c = labelled(1, last); c["physics"]["sample_rate"] = 4000.0; c)
+    @test refusal(fine(1_005_404_227_199_997)) === nothing
+    @test TelemetryCore.payload_row_time(
+        DateTime(2035, 1, 1, 6),
+        4000.0,
+        1_005_404_227_199_998,
+    ) == DateTime(9999, 12, 31, 23, 59, 59, 999)
+    err = refusal(fine(1_005_404_227_199_999))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] labels[1].label_end_index = 1005404227199999 lies 2.513510568e11 s after the payload origin",
+    )
+    @test TelemetryCore.payload_row_time(
+        DateTime(2035, 1, 1, 6),
+        4000.0,
+        1_005_404_227_200_000,
+    ) == DateTime(10000)
 
     function marked(time)
         cfg = valid_test_cfg()
