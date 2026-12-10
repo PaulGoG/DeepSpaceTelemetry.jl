@@ -553,6 +553,19 @@ end
             "[CONFIG] External data column B in $path holds a value beyond the range of Float32 at data row 2 (3.5e38)",
             ["A", "B"],
         )
+        # Of two values beyond the range the first is named.
+        path = written("beyond_twice.csv", "Amplitude\n1.0\n2e39\n3.0\n-4e39\n")
+        refused_with(
+            path,
+            "[CONFIG] External data column Amplitude in $path holds a value beyond the range of Float32 at data row 2 (2.0e39)",
+        )
+        # Integers of 20 to 38 digits, which the parser reads as 128-bit
+        # integers, lie within the range of Float32: 2^100 and -(2^126).
+        path = written(
+            "wide_integers.csv",
+            "Amplitude\n1267650600228229401496703205376\n-85070591730234615865843651857942052864\n7\n",
+        )
+        @test column(path) == Float32[2.0f0^100, -(2.0f0^126), 7.0f0]
         path = written("beyond_4.csv", "Amplitude\n1\n" * "1" * "0"^40 * "\n")
         refused_with(
             path,

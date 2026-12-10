@@ -139,9 +139,10 @@ the bytes `FF FE` or `FE FF`. The test is therefore a NUL in the header row,
 a NUL in the first cell of the second row, or a mark; a NUL in another cell
 of a UTF-8 file, in a column of text, is none of these. The rows are read
 after decompression, as the table is, and without the test of their length.
-The test is a heuristic on what the parser makes of the bytes: a file it
-does not recognise, such as a single column without a mark whose first two
-rows hold no ASCII character, is refused later as a column without numbers.
+The test is a heuristic on what the parser makes of the bytes. A line end
+gives such a file away whatever its text; what the test does not recognise is
+a header alone, without a mark, a line end, a delimiter or an ASCII
+character, a file without a data row.
 """
 function wide_encoding(path::AbstractString)
     rows = CSV.read(
@@ -265,15 +266,20 @@ read_mask_timeline(run_dir::String) = read_table(mask_timeline_path(run_dir); nt
 Coerces a config value to `Float64`, aborting with a `[CONFIG]` error naming
 the key when the TOML value is not numeric (e.g. a quoted `"3600"`). With
 `finite`, an infinite value is refused as well (TOML reads `inf` as a
-float): the keys whose value is converted to an instant, a period or a count
-set it, since the conversion to an integer fails on one. A `NaN` passes: it
-fails the bounds of the keys that have them.
+float, and an integer literal beyond the range of Float64 becomes one): the
+keys whose value is converted to an instant, a period or a count set it,
+since the conversion to an integer fails on one. A `NaN` passes: it fails
+the bounds of the keys that have them.
 """
 function checked_number(v, name::String; finite::Bool = false)
     (v isa Real && !(v isa Bool)) ||
         config_error("[CONFIG] $name must be a number (got $(repr(v))).")
-    (finite && isinf(v)) && config_error("[CONFIG] $name must be finite (got $(repr(v))).")
-    return Float64(v)::Float64
+    # Judged after the conversion: an integer literal beyond the range of
+    # Float64 is finite as it is read and infinite as a Float64.
+    value = Float64(v)::Float64
+    (finite && isinf(value)) &&
+        config_error("[CONFIG] $name must be finite (got $(repr(v))).")
+    return value
 end
 
 """
@@ -284,10 +290,12 @@ lies on the millisecond grid: below 2⁵³ ms in magnitude, beyond which
 Float64 no longer counts the milliseconds. A longer span is a `[CONFIG]`
 error that names `name`, the configuration key or the file cell it comes
 from, with the bound in that unit. Every key whose value becomes an instant
-or a period of the mission clock passes through it, so that no later
-conversion to a count of milliseconds meets a number it cannot hold. A `NaN`
-is refused as well; the callers apply their own bounds first, which a `NaN`
-fails.
+or a period of the mission clock passes through it; a span that is the
+product of two keys (the mission span in wall mode, the span of a batch, the
+round-trip light time) is held to the same limit where the product is
+formed. No later conversion to a count of milliseconds then meets a number
+it cannot hold. A `NaN` is refused as well; the callers apply their own
+bounds first, which a `NaN` fails.
 """
 function checked_span(value::Real, unit::Symbol, name::String)
     ms_per_unit, bound =
@@ -1603,6 +1611,18 @@ snapshot when present, otherwise `mission_epoch(cfg)` less
 function payload_origin(cfg::AbstractDict)
     provenance = get(cfg, "provenance", Dict{String,Any}())
     haskey(provenance, "payload_origin") && return DateTime(provenance["payload_origin"])
+    return configured_payload_origin(cfg)
+end
+
+"""
+    configured_payload_origin(cfg::AbstractDict) -> DateTime
+
+The payload origin that `simulation.start_sim_time` and
+`simulation.initial_downtime_days` give, whatever `[provenance]` holds: the
+origin a run started from this configuration has, since its plan computes it
+anew and replaces that section.
+"""
+function configured_payload_origin(cfg::AbstractDict)
     sim = simulation_settings(cfg)
     return sim.start_sim_time -
            Millisecond(max(0, round(Int, sim.initial_downtime_days * MS_PER_DAY)))
@@ -2028,7 +2048,7 @@ below 2⁵³ ms, are added to these instants, and the sum stays within the
 range of `DateTime` for them. The year of a string is also judged as
 written: one with a sign, or of more than four digits, is refused, since a
 year of nine digits can pass the range of `DateTime` and come back as one of
-four.
+four. A year alone, or a year and a month, is read as the parser reads it.
 """
 function parsed_datetime(v, name::String)
     instant = if v isa DateTime
@@ -2047,7 +2067,7 @@ function parsed_datetime(v, name::String)
     end
     0 <= Dates.year(instant) <= 9999 ||
         config_error("[CONFIG] $name = $v lies outside the years 0000 to 9999.")
-    (v isa AbstractString && !occursin(r"^\s*[0-9]{1,4}-", v)) && config_error(
+    (v isa AbstractString && !occursin(r"^[0-9]{1,4}(?![0-9])", v)) && config_error(
         "[CONFIG] $name = $v writes its year with a sign or with more than four digits: an instant lies within the years 0000 to 9999, written with four digits at most.",
     )
     return instant
@@ -2129,7 +2149,9 @@ gives the plain daily window.
     window, cosine-modulated over `season_period_days > 0` (default 365.25)
     and peaking at `season_peak_day_of_year ∈ [1, 366]` (default 172);
     `telemetry.session_duration_hours` plus the extension may not exceed
-    24 h.
+    24 h. Where the daily generator applies an extension of 1 s or more, the
+    seasonal phase `2π (day of year − peak) / period` is finite on every day
+    of a year: a period of about 10⁻³⁰⁵ days or more.
   - `[[contacts.passes]]` (`start` datetime, `duration_hours > 0`) or
     `schedule_csv` (columns `Start`, `DurationHours`, comma-separated, one
     pass per row and at least one; relative paths resolve against the
@@ -2252,6 +2274,17 @@ function contacts_settings(cfg::AbstractDict)
             "[CONFIG] contact passes overlap: $(passes[i-1].start) – $(passes[i-1].stop) and $(passes[i].start) – $(passes[i].stop).",
         )
     end
+
+    # The daily generator extends the pass by the cosine of the seasonal
+    # phase 2π (day of year − peak) / period, taken up to `farthest` days
+    # from the peak day: it is finite on every day of a year, or refused.
+    farthest = max(peak - 1.0, 366.0 - peak)
+    isempty(passes) &&
+        round(Int, 3600 * extension) != 0 &&
+        !isfinite(2π * farthest / period) &&
+        config_error(
+            "[CONFIG] contacts.season_period_days = $period is too short: the seasonal phase 2π · days / period is not finite $farthest days from season_peak_day_of_year = $peak.",
+        )
 
     exceptions = Dict{Date,Tuple{Time,Second}}()
     exception_entries = get(c, "exceptions", Any[])

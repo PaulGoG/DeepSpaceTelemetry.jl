@@ -1193,11 +1193,12 @@ The sentinels [`complete_run`](@ref) leaves: `RUN_COMPLETE` when the
 mission phase had `ended`, `RUN_ABORTED` otherwise, written first; then
 `RUN_ACTIVE`, `RUN_POSTPROCESSING` and the heartbeat files removed. Returns
 `:settled`. A settlement never removes the other terminal sentinel: when
-that one stands, a supervisor ended meanwhile, which a settlement of a live
-run allows (a forced one, or one of a run that was silent for the idle time
+that one stands, it appeared while the directory was settled, as the
+supervisor of a live run leaves it, and a settlement of a live run is
+possible (a forced one, or one of a run that was silent for the idle time
 and whose owner the caller cannot see: another host, another process
-namespace, a sentinel of an earlier release), and the settlement withdraws
-its own and returns `:withdrawn`. With [`finish_supervised!`](@ref) this
+namespace, a sentinel of an earlier release); the settlement cannot tell who
+left it, withdraws its own and returns `:withdrawn`. With [`finish_supervised!`](@ref) this
 leaves the supervisor's sentinel alone in whatever order the two finalizers
 interleave. A settlement acts only while `RUN_ACTIVE` does not name a
 process other than the one that wrote `record`, the owner record the
@@ -1526,7 +1527,7 @@ function complete_run(
         end
         # A settlement that left the directory to another process has said so.
         if outcome === :withdrawn
-            @warn "[RUN] Another process left the other terminal sentinel while the directory was settled, as a rule the supervisor of this run: that sentinel stands, and the settlement has withdrawn its own."
+            @warn "[RUN] The other terminal sentinel appeared while the directory was settled, as a rule left by the supervisor of this run: that sentinel stands, and the settlement has withdrawn its own."
         elseif outcome === :settled && ended
             @info "[RUN] Settled as RUN_COMPLETE."
         elseif outcome === :settled
@@ -1710,7 +1711,9 @@ at the end of the mission phase ([`reclaim_run!`](@ref)); the other
 lifecycle sentinels belong to [`run_mission`](@ref), its caller. `owner` is
 the record that caller wrote into `RUN_ACTIVE`, and `payload` the payload
 instrument it built before the directory existed, at the payload origin and
-not yet pre-populated.
+not yet pre-populated: an instrument on another origin or sampling grid than
+the plan's, or one already advanced, is an `ArgumentError` before anything is
+written.
 """
 function execute_mission!(
     plan::MissionPlan,
@@ -1724,6 +1727,18 @@ function execute_mission!(
         plan.markers,
     ),
 )
+    # The hole feed and the markers take the grid of the plan: the instrument
+    # stands on it, at the payload origin.
+    (
+        payload.origin == plan.payload_origin &&
+        payload.last_t == plan.payload_origin &&
+        payload.sample_rate == plan.physics.sample_rate &&
+        payload.segment_duration_sec == plan.physics.segment_duration_sec
+    ) || throw(
+        ArgumentError(
+            "[RUN] The payload instrument (origin $(payload.origin), content instant $(payload.last_t), $(payload.sample_rate) Hz, segments of $(payload.segment_duration_sec) s) is not that of the plan at its payload origin ($(plan.payload_origin), $(plan.physics.sample_rate) Hz, segments of $(plan.physics.segment_duration_sec) s).",
+        ),
+    )
     emitter_log = joinpath(run_dir, "emitter.log")
     receiver_log = joinpath(run_dir, "receiver.log")
     write(emitter_log, "")

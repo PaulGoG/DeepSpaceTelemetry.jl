@@ -176,7 +176,7 @@ function estimate_artifacts(cfg::AbstractDict)
     # The flag series writes 0.0/1.0; anything else, an undeclared source
     # included, is sized as a full Float32 value, the upper bound.
     payload_bytes =
-        n_points *
+        Float64(n_points) *
         n_columns *
         cal(
             get(phy, "data_source", "external") == "synthetic" ? "bytes_per_flag_sample" :

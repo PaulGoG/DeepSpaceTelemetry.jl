@@ -1710,6 +1710,62 @@ end
     @test !any(contains("season_peak_day_of_year"), config_warnings(cfg))
 end
 
+@testset "A season period without a finite seasonal phase" begin
+    base = valid_test_cfg()
+    function seasonal(pairs...)
+        cfg = deepcopy(base)
+        cfg["contacts"] = Dict{String,Any}(pairs...)
+        return cfg
+    end
+    refusal = "[CONFIG] contacts.season_period_days = "
+    # Peak day 172 (the default): the phase is taken up to 194 days from it
+    # and overflows below 2 pi 194 / floatmax = 6.78e-306 days.
+    for period in (6.7e-306, 1.0e-306, 5.0e-324)
+        cfg = seasonal("season_period_days" => period, "seasonal_extension_hours" => 1.0)
+        @test_throws refusal * string(period) TelemetryCore.contacts_settings(cfg)
+        @test_throws refusal * string(period) TelemetryCore.validate_config(cfg)
+    end
+    for period in (6.9e-306, 1.0e-300, 365.25, Inf)
+        cfg = seasonal("season_period_days" => period, "seasonal_extension_hours" => 1.0)
+        @test TelemetryCore.contacts_settings(cfg).season_period_days == period
+        @test TelemetryCore.validate_config(cfg) isa AbstractDict
+    end
+    # Peak day 1: up to 365 days, 2 pi 365 / floatmax = 1.2757e-305 days.
+    peak_first(period) = seasonal(
+        "season_period_days" => period,
+        "seasonal_extension_hours" => 1.0,
+        "season_peak_day_of_year" => 1.0,
+    )
+    @test_throws refusal * "1.27e-305" TelemetryCore.contacts_settings(
+        peak_first(1.27e-305),
+    )
+    @test TelemetryCore.validate_config(peak_first(1.28e-305)) isa AbstractDict
+    # The message names the days and the peak day.
+    @test_throws "194.0 days from season_peak_day_of_year = 172.0" TelemetryCore.contacts_settings(
+        seasonal("season_period_days" => 1.0e-306, "seasonal_extension_hours" => 1.0),
+    )
+    # Where the generator takes no phase the period is not judged: no
+    # extension, an extension that rounds to 0 s, an explicit schedule.
+    for cfg in (
+        seasonal("season_period_days" => 1.0e-306),
+        seasonal("season_period_days" => 1.0e-306, "seasonal_extension_hours" => 1.0e-5),
+        seasonal(
+            "season_period_days" => 1.0e-306,
+            "seasonal_extension_hours" => 1.0,
+            "passes" => Any[Dict{String,Any}(
+                "start" => "2035-01-01T08:00:00",
+                "duration_hours" => 8.0,
+            ),],
+        ),
+    )
+        @test TelemetryCore.validate_config(cfg) isa AbstractDict
+    end
+    # An extension of half a second rounds to 1 s: the phase is taken.
+    @test_throws refusal TelemetryCore.contacts_settings(
+        seasonal("season_period_days" => 1.0e-306, "seasonal_extension_hours" => 1.4e-4),
+    )
+end
+
 @testset "Bandwidth profile shapes and edges" begin
     start = Time(8, 0, 0)
     dur = Second(8 * 3600)
@@ -2659,8 +2715,13 @@ end
             "max_retries" => r,
         )
         est = quiet(() -> TelemetryCore.estimate_artifacts(cfg))
-        # At least one batch with r retry rows of at least one byte.
-        @test est.event_bytes > 2.0^62
+        # Each batch has r rows of failed attempts and a handful of others
+        # (generation, transmission, the last attempt, ingestion): between
+        # r and r + 10 rows of one size per batch.
+        rows = est.event_bytes / Float64(TelemetryCore.STORAGE_CALIBRATION.bytes_event_row)
+        @test 0.999999 * est.n_batches * Float64(r) <=
+              rows <=
+              est.n_batches * (Float64(r) + 10.0)
         # A loss probability of 0.1 to the power r + 1 is zero: every segment is delivered.
         @test est.prunable_files == est.n_segments
         @test_throws TelemetryCore.StorageBudgetError quiet(
@@ -2683,6 +2744,9 @@ end
     # Four metrics rows per batch at least, one cell per row and batch; the product of the counts exceeds 2^63.
     @test est.replay_ram_bytes >=
           4 * 1.728e9^2 * Float64(TelemetryCore.STORAGE_CALIBRATION.bytes_replay_cell)
+    # And little more: the rows of the bandwidth steps are a few thousand.
+    @test est.replay_ram_bytes <=
+          4.01 * 1.728e9^2 * Float64(TelemetryCore.STORAGE_CALIBRATION.bytes_replay_cell)
     @test_throws "Post-processing replay RAM estimate" quiet(
         () -> TelemetryCore.check_storage_limits(cfg),
     )
@@ -2953,5 +3017,178 @@ end
         )
         @test TelemetryCore.read_table(path).SimTime == instants
         @test readlines(path)[3] == "10020-07-25T10:00:00.0,SCHEDULED,gap_end"
+    end
+end
+
+@testset "Bounds and instants after the review of the whole range" begin
+    quiet(f) = with_logger(f, NullLogger())
+    function tick_cfg()
+        cfg = valid_test_cfg()
+        delete!(cfg["simulation"], "speed_up")
+        delete!(cfg["simulation"], "mission_wall_seconds")
+        cfg["simulation"]["mode"] = "tick"
+        cfg["simulation"]["mission_days"] = 1.0
+        return cfg
+    end
+    # The error of the whole validation, or `nothing`.
+    refusal(cfg) =
+        try
+            quiet(() -> TelemetryCore.validate_config(cfg))
+            nothing
+        catch e
+            e
+        end
+
+    # An instant written as a year alone, or as a year and a month, is read
+    # as the parser reads it: the year is judged by its digits.
+    @test TelemetryCore.parsed_datetime("2035", "x") == DateTime(2035)
+    @test TelemetryCore.parsed_datetime("0035", "x") == DateTime(35)
+    @test TelemetryCore.parsed_datetime("35", "x") == DateTime(35)
+    @test TelemetryCore.parsed_datetime("2035-06", "x") == DateTime(2035, 6)
+    # Eight digits without a hyphen are a year of eight digits to the parser.
+    @test_throws "[CONFIG] x = 20350101 lies outside the years 0000 to 9999" TelemetryCore.parsed_datetime(
+        "20350101",
+        "x",
+    )
+    cfg = valid_test_cfg()
+    cfg["simulation"]["start_sim_time"] = "2035"
+    @test refusal(cfg) === nothing
+    @test TelemetryCore.mission_epoch(cfg) == DateTime(2035)
+
+    # A mission span that rounds to 0 ms has no horizon after its epoch:
+    # half a millisecond is 5.787e-9 days.
+    cfg = tick_cfg()
+    cfg["simulation"]["mission_days"] = 5.7e-9
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] The mission spans 5.7e-9 days, which rounds to 0 ms: the mission clock needs a horizon at least 1 ms after its epoch",
+    )
+    cfg["simulation"]["mission_days"] = 1.0e-12
+    @test refusal(cfg) isa ArgumentError
+    cfg["simulation"]["mission_days"] = 5.9e-9
+    @test refusal(cfg) === nothing
+    # Wall mode: 1e-7 s at a speed-up of 3600 are 0.36 ms of mission time.
+    cfg = valid_test_cfg()
+    cfg["simulation"]["mission_wall_seconds"] = 1.0e-7
+    err = refusal(cfg)
+    @test err isa ArgumentError && occursin("which rounds to 0 ms", err.msg)
+    cfg["simulation"]["mission_wall_seconds"] = 1.5e-7
+    @test refusal(cfg) === nothing
+
+    # A daily window that rounds to 0 s (it is counted in whole seconds:
+    # half a second is 1.389e-4 h) is refused where the daily generator
+    # applies it.
+    cfg = valid_test_cfg()
+    cfg["telemetry"]["session_duration_hours"] = 1.0e-4
+    err = refusal(cfg)
+    @test err isa ArgumentError
+    @test startswith(err.msg, "[CONFIG] telemetry.session_duration_hours rounds to 0 s")
+    cfg["telemetry"]["session_duration_hours"] = 1.4e-4
+    @test refusal(cfg) === nothing
+    @test TelemetryCore.visibility_model(cfg).session_duration == Second(1)
+    cfg["telemetry"]["session_duration_hours"] = 1.0e-4
+    cfg["contacts"] = Dict{String,Any}(
+        "passes" => Any[Dict{String,Any}(
+            "start" => "2035-01-01T08:00:00",
+            "duration_hours" => 8.0,
+        ),],
+    )
+    @test refusal(cfg) === nothing
+
+    # The marker bound between 2^53 and 2^63 rows: at 1e8 Hz a marker three
+    # years after the origin lies 9.47e15 rows from it, one of two years
+    # 6.3e15.
+    function marked(time)
+        cfg = valid_test_cfg()
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}("sample_rate" => 1.0e8, "segment_duration_sec" => 1.0),
+        )
+        cfg["events"] = Dict{String,Any}(
+            "markers" => Any[Dict{String,Any}("time" => time, "label" => "far")],
+        )
+        return cfg
+    end
+    @test refusal(marked("2037-01-01T06:00:00")) === nothing
+    err = refusal(marked("2038-01-01T06:00:00"))
+    @test err isa ArgumentError
+    @test occursin("lies 9.46944e15 payload rows from the payload origin", err.msg)
+
+    # The bounds of label and marker rows are taken against the origin of
+    # the run to come, not against the [provenance] of a snapshot reused as
+    # a configuration: its plan computes the origin anew.
+    cfg = marked("9000-01-01T00:00:05")
+    cfg["simulation"]["start_sim_time"] = "9000-01-01T00:00:00"
+    @test refusal(cfg) === nothing
+    cfg["provenance"] = Dict{String,Any}("payload_origin" => "2035-01-01T00:00:00")
+    @test refusal(cfg) === nothing
+    @test TelemetryCore.payload_origin(cfg) == DateTime(2035)
+    @test TelemetryCore.configured_payload_origin(cfg) == DateTime(9000)
+    cfg["simulation"]["initial_downtime_days"] = 0.25
+    @test TelemetryCore.configured_payload_origin(cfg) == DateTime(8999, 12, 31, 18)
+    cfg["provenance"]["payload_origin"] = "not an instant"
+    @test refusal(cfg) === nothing
+
+    # An integer literal beyond the range of Float64 is infinite as a
+    # number of the configuration.
+    @test_throws "[CONFIG] x must be finite" TelemetryCore.checked_number(
+        big(10)^400,
+        "x";
+        finite = true,
+    )
+    @test_throws "[CONFIG] x must be finite" TelemetryCore.checked_number(
+        -big(10)^400,
+        "x";
+        finite = true,
+    )
+    @test TelemetryCore.checked_number(big(10)^400, "x") == Inf
+    @test TelemetryCore.checked_number(big(10)^30, "x"; finite = true) == 1.0e30
+
+    # Payload bytes are proportional to samples times columns, also where
+    # that product leaves the integers: 7.9e15 samples in 2048 columns.
+    function wide(days)
+        cfg = tick_cfg()
+        cfg["simulation"]["mission_days"] = days
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}(
+                "data_source" => "external",
+                "external_data_columns" => Any["c$i" for i in 1:2048],
+                "sample_rate" => 1.0e9,
+                "segment_duration_sec" => 1.0,
+                "batch_size" => 1,
+            ),
+        )
+        return quiet(() -> TelemetryCore.estimate_artifacts(cfg))
+    end
+    small, large = wide(1.0), wide(92.0)
+    @test large.n_points == 7_948_800_000_000_000
+    @test large.n_columns == 2048
+    @test large.payload_bytes > 0
+    @test isapprox(
+        large.payload_bytes / large.n_points,
+        small.payload_bytes / small.n_points;
+        rtol = 1e-12,
+    )
+
+    # A byte-order mark alone decides for a header without a line end, a
+    # delimiter or an ASCII character: UTF-16LE of two letters beyond U+00FF.
+    mktempdir() do dir
+        path = joinpath(dir, "marked.csv")
+        write(path, UInt8[0xff, 0xfe, 0x01, 0x01, 0x02, 0x02])
+        @test TelemetryCore.wide_encoding(path) == true
+        @test_throws "not UTF-8 text" TelemetryCore.csv_header(path)
+        # Without the mark, a line end leaves its NUL at the head of the
+        # second row (little-endian) or at the end of the first (big-endian).
+        write(path, UInt8[0x01, 0x01, 0x0a, 0x00, 0x02, 0x02, 0x0a, 0x00])
+        @test TelemetryCore.wide_encoding(path) == true
+        write(path, UInt8[0x01, 0x01, 0x00, 0x0a, 0x02, 0x02, 0x00, 0x0a])
+        @test TelemetryCore.wide_encoding(path) == true
+        # Stated limit: a header alone, without a mark, a line end or an
+        # ASCII character, is not recognised.
+        write(path, UInt8[0x01, 0x01, 0x02, 0x02])
+        @test TelemetryCore.wide_encoding(path) == false
     end
 end

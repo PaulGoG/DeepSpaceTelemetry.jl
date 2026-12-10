@@ -81,6 +81,7 @@ DeepSpaceTelemetry.TelemetryCore.payload_time_row
 DeepSpaceTelemetry.TelemetryCore.mission_epoch
 DeepSpaceTelemetry.TelemetryCore.mission_end
 DeepSpaceTelemetry.TelemetryCore.payload_origin
+DeepSpaceTelemetry.TelemetryCore.configured_payload_origin
 DeepSpaceTelemetry.TelemetryCore.save_markers
 DeepSpaceTelemetry.TelemetryCore.load_markers
 DeepSpaceTelemetry.TelemetryCore.parsed_datetime

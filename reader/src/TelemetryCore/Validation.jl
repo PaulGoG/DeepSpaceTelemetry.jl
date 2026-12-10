@@ -38,7 +38,13 @@ Errors:
     rows or more (`batch_size` times the samples of a segment), which the
     row count of a batch does not hold
   - a `[[labels]]` row whose instant on the payload grid lies 2⁵³ ms or more
-    after the payload origin, and a marker 2⁵³ payload rows or more from it
+    after the payload origin, and a marker 2⁵³ payload rows or more from it;
+    the origin is that of the run to come ([`configured_payload_origin`](@ref))
+  - a gap in generation that starts within the mission and whose end,
+    rounded up to the segment grid, lies 2⁶³ payload rows or more after the
+    payload origin: the hole feed and the gap table record that row
+  - a mission span that rounds to 0 ms, and, under the daily generator, a
+    `telemetry.session_duration_hours` that rounds to 0 s
   - `data_source = "external"` with a missing file, with a file in UTF-16 or
     UTF-32, with a header that names a column to be read more than once
     (padding and quotes apart), or with an `external_data_columns` entry
@@ -188,6 +194,11 @@ function validate_config(cfg::AbstractDict)
     mission_days = simulation.mission_days
     downtime = simulation.initial_downtime_days
     t_start = simulation.start_sim_time
+    # The horizon of the mission clock is the epoch plus the span, rounded to
+    # the millisecond, and lies after the epoch.
+    round(Int, mission_days * MS_PER_DAY) >= 1 || config_error(
+        "[CONFIG] The mission spans $mission_days days, which rounds to 0 ms: the mission clock needs a horizon at least 1 ms after its epoch (simulation.mission_days, or simulation.mission_wall_seconds × simulation.speed_up).",
+    )
     storage_budget(cfg)
 
     # -- [physics] --
@@ -285,11 +296,20 @@ function validate_config(cfg::AbstractDict)
     )
         @warn "[CONFIG] contacts.seasonal_extension_hours > 0 without contacts.season_peak_day_of_year: the default peak day is 172, while the shipped scenarios set 89 (manual, Physics page)."
     end
+    # The daily window is counted in whole seconds: one that rounds to none
+    # would be a mission without contact.
+    isempty(contact_plan.passes) &&
+        tel_settings.session_duration.value == 0 &&
+        config_error(
+            "[CONFIG] telemetry.session_duration_hours rounds to 0 s: the daily contact window is counted in whole seconds and lasts at least one.",
+        )
     # Label rows and marker instants are placed on the payload grid when the
     # run starts (label_spans.csv, markers.csv): each must be countable
     # there. The end of a span is the instant of the row after its last; its
-    # offset is rounded as that instant is (`payload_row_time`).
-    origin = payload_origin(cfg)
+    # offset is rounded as that instant is (`payload_row_time`). The origin
+    # is the one the run will have: its plan computes it from the epoch and
+    # the downtime, whatever [provenance] a reused snapshot carries.
+    origin = configured_payload_origin(cfg)
     for (i, span) in enumerate(label_settings(cfg)),
         (key, row) in
         (("label_start_index", span.row_first), ("label_end_index", span.row_last))
@@ -363,6 +383,21 @@ function validate_config(cfg::AbstractDict)
             @warn "[CONFIG] disruption.events[$i].loss_multiplier < 1 has no effect: the loss multiplier of an event is at least 1."
         end
         end_h = ev.start_day * 24.0 + ev.duration_hours + ev.recovery_hours
+        if !link && ev.start_day < mission_days
+            # The emitter logs the end of a gap in generation when the gap
+            # opens, rounded up to the segment grid, and the hole feed and
+            # the gap table place it on the payload grid
+            # (`payload_time_row`): its row must be a 64-bit integer.
+            gap_end =
+                t_start +
+                Millisecond(round(Int, ev.start_day * MS_PER_DAY)) +
+                Millisecond(round(Int, ev.duration_hours * MS_PER_HOUR))
+            gap_ms = Dates.value(gap_end - origin) + ceil(Int, 1000 * segment_duration_sec)
+            rows = gap_ms * physics.sample_rate / 1000
+            rows < 2.0^63 || config_error(
+                "[CONFIG] disruption.events[$i]: the gap in generation ends $rows payload rows after the payload origin at physics.sample_rate = $(physics.sample_rate) Hz. The hole feed and the gap table record the row of that end, which is counted below 2⁶³ (9.2·10¹⁸).",
+            )
+        end
         if ev.start_day >= mission_days
             # Inclusive boundary: an event at the exact final instant is
             # never simulated either.
