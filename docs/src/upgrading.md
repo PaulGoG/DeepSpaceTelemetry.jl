@@ -29,7 +29,8 @@ runtime, or took otherwise than they were written, are refused with a
 
 | 3.6.1 | 3.6.2 |
 |---|---|
-| a duration of 2⁶³ ms or more ends in an `InexactError`: the mission span, the initial downtime, the recorder capacity and the grace time in the validation; an event's onset, duration or recovery in the mission plan; the look-back and the delivery requirement in the metrology tables, after the run; a range whose round-trip light time is infinite in the receiver. Between 2⁵³ and 2⁶³ ms the value is taken as Float64 holds it, in steps of 2 ms or more | refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s), as contact durations since 3.6.1; `ground.processing_latency_hours` must be finite; `retention.log_rotate_mb` is below 2⁵³ bytes |
+| a duration of 2⁶³ ms or more ends in an `InexactError`: the mission span, the initial downtime and the grace time in the validation; an event's onset, duration or recovery in the mission plan; the look-back and the delivery requirement in the metrology tables, after the run; a range whose round-trip light time is infinite in the receiver. Between 2⁵³ and 2⁶³ ms the value is taken as Float64 holds it, in steps of 2 ms or more | refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s), as contact durations since 3.6.1 |
+| a recorder capacity of 2⁶³ batches or more, or a log rotation size of 2⁶³ bytes or more, ends in an `InexactError` | refused by its key from 2⁵³ batches, or bytes, on |
 | an integer key given a literal of 2⁶³ or more ends in an `InexactError` | refused by its key |
 | a batch of 2⁶³ payload rows or more is accepted, and its row count wraps | refused |
 | a contact pass, a schedule row, a low-latency period or a triggered period shorter than half a millisecond is a window of no length | refused by its key |

@@ -38,14 +38,14 @@ a key is absent:
 
 Every duration lies on the millisecond grid of the mission clock. A value
 that becomes an instant or a period (the mission span, the initial
-downtime, the recorder capacity, the span of a batch, the grace time, the
-durations of passes, periods and events, the round-trip light time, the
-ground processing budget, the spans of the post-processing) is below
-2⁵³ ms: 2.5·10⁹ h, 1.04·10⁸ days,
-9.0·10¹² s. A contact pass or a low-latency period lasts at least 1 ms
-after rounding to the millisecond. An integer key holds an integer of
-64 bits, and a batch fewer than 2⁶³ payload rows. A value beyond these is
-refused by its key.
+downtime, the span of a batch, the grace time, the durations of passes,
+periods and events, the round-trip light time, the spans of the
+post-processing) is below 2⁵³ ms: 2.5·10⁹ h, 1.04·10⁸ days, 9.0·10¹² s. A
+contact pass or a low-latency period lasts at least 1 ms after rounding to
+the millisecond. An integer key holds an integer of 64 bits, the recorder
+fewer than 2⁵³ batches, a log up to its rotation fewer than 2⁵³ bytes, and
+a batch fewer than 2⁶³ payload rows. A value beyond these is refused by its
+key.
 
 Storage is checked before the run: `check_storage_limits` prints a
 per-artifact estimate derived from the configuration (payload, metadata,

@@ -287,8 +287,9 @@ the range of `Int`, which the TOML parser returns as an `Int128` or a
 function checked_integer(v, name::String)
     (v isa Integer && !(v isa Bool)) ||
         config_error("[CONFIG] $name must be an integer (got $(repr(v))).")
-    typemin(Int) <= v <= typemax(Int) ||
-        config_error("[CONFIG] $name = $v is beyond the range of a 64-bit integer.")
+    typemin(Int) <= v <= typemax(Int) || config_error(
+        "[CONFIG] $name = $v is beyond the range of a $(Sys.WORD_SIZE)-bit integer.",
+    )
     return Int(v)::Int
 end
 
@@ -1382,20 +1383,17 @@ end
     ground_settings(cfg::AbstractDict) -> NamedTuple
 
 Validated `[ground]` section: `processing_latency_hours ≥ 0` (default 1,
-the low-latency alert pipeline budget added to every alert latency), finite
-and below 2⁵³ ms.
+the low-latency alert pipeline budget added to every alert latency).
 """
 function ground_settings(cfg::AbstractDict)
     g = get(cfg, "ground", Dict{String,Any}())
     processing = checked_number(
         get(g, "processing_latency_hours", 1.0),
-        "ground.processing_latency_hours";
-        finite = true,
+        "ground.processing_latency_hours",
     )
     processing >= 0.0 || config_error(
         "[CONFIG] ground.processing_latency_hours must be ≥ 0 (got $processing).",
     )
-    checked_span(processing, :h, "ground.processing_latency_hours")
     return (processing_latency_hours = processing,)
 end
 
@@ -1872,14 +1870,15 @@ end
 """
     onboard_capacity(cfg::AbstractDict) -> NamedTuple
 
-The on-board recorder ceiling from `telemetry.onboard_capacity_days > 0`,
-below 2⁵³ ms (`storage.onboard_capacity_days` in a snapshot written before
-2.11):
+The on-board recorder ceiling from `telemetry.onboard_capacity_days > 0`
+(`storage.onboard_capacity_days` in a snapshot written before 2.11):
 `days`; `batches`, the production over that span in whole batches (at least
 one), which the emitter enforces; and `gigabit`, the physical volume when
 the link is given as a rate pair, else `NaN`. The default of 14 days is the
 autonomy without ground contact of the Definition Study Report (Colpi et al.
 2024, [doi:10.48550/arXiv.2402.07571](https://doi.org/10.48550/arXiv.2402.07571)).
+A capacity of 2⁵³ batches or more, which the count does not hold, is a
+`[CONFIG]` error.
 """
 function onboard_capacity(cfg::AbstractDict)
     section = onboard_capacity_section(cfg)
@@ -1890,13 +1889,18 @@ function onboard_capacity(cfg::AbstractDict)
         finite = true,
     )
     days > 0.0 || config_error("[CONFIG] $key must be > 0 (got $days).")
-    checked_span(days, :days, key)
     physics = physics_settings(cfg)
     span_sec = physics.batch_size * physics.segment_duration_sec
+    # The capacity is enforced as a count of batches and is not placed on
+    # the mission clock.
+    produced = days * 86_400 / span_sec
+    produced < maxintfloat(Float64) || config_error(
+        "[CONFIG] $key = $days days is the production of $produced batches of $span_sec s: the recorder capacity is counted in batches, fewer than 2⁵³.",
+    )
     tel = telemetry_settings(cfg)
     return (
         days = days,
-        batches = max(1, floor(Int, days * 86_400 / span_sec)),
+        batches = max(1, floor(Int, produced)),
         gigabit = days * 86_400 * tel.onboard_data_rate_kbps / 1e6,
     )
 end

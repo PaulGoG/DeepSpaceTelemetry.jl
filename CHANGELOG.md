@@ -17,19 +17,20 @@ written, or passed a budget they exceed.
   clock is refused by its key from 2⁵³ ms on (2.5·10⁹ h, 1.04·10⁸ days,
   9.0·10¹² s), as the contact and low-latency durations have been since
   3.6.1: `simulation.mission_days`, `mission_wall_seconds` and its product
-  with `speed_up`, `initial_downtime_days`,
-  `telemetry.onboard_capacity_days`, the round-trip light time of
+  with `speed_up`, `initial_downtime_days`, the round-trip light time of
   `telemetry.range_million_km`, the span of a batch
   (`physics.batch_size × segment_duration_sec`), `retention.grace_hours`,
-  `ground.processing_latency_hours`, `post_processing.alert_lookback_hours`
-  and `delivery_requirement_hours`, and the `start_day`, the
+  `post_processing.alert_lookback_hours` and `delivery_requirement_hours`,
+  and the `start_day`, the
   `duration_hours` and, for a link event, the `recovery_hours` of a
   disruption event. Beyond 2⁶³ ms such a value ended in an `InexactError`:
   in the validation, in the mission plan after the validation had accepted
   the configuration (the events), in the receiver (a range whose light time
   is infinite), or in the metrology tables after the run (the two
-  post-processing spans). `ground.processing_latency_hours` must now be
-  finite, and `retention.log_rotate_mb` is refused from 2⁵³ bytes on.
+  post-processing spans). Two counts are bounded likewise:
+  `telemetry.onboard_capacity_days` is refused where the recorder would
+  hold 2⁵³ batches or more, and `retention.log_rotate_mb` from 2⁵³ bytes
+  on; both ended in an `InexactError` from 2⁶³.
 - An integer key whose value does not fit 64 bits is refused by its key.
   The TOML parser reads such a literal as a wider integer, and from 2⁶³ on
   every integer key (`physics.batch_size`,

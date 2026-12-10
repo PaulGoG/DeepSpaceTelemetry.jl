@@ -2348,15 +2348,18 @@ end
         grid("[CONFIG] simulation.initial_downtime_days = 1.1e8 days", days_bound),
     )
 
+    # The recorder capacity is a count of batches, not a span on the clock:
+    # 6.0e13 days of batches of 600 s are 8.64e15 batches, below 2^53, and
+    # 7.0e13 days are 1.008e16.
     capacity = TelemetryCore.onboard_capacity(
-        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 1.0e8),
+        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 6.0e13),
     )
-    @test capacity.days == 1.0e8
-    @test capacity.batches == 14_400_000_000
+    @test capacity.days == 6.0e13
+    @test capacity.batches == 8_640_000_000_000_000
     refuse!(
-        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 1.1e8),
+        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 7.0e13),
         TelemetryCore.onboard_capacity,
-        grid("[CONFIG] telemetry.onboard_capacity_days = 1.1e8 days", days_bound),
+        "[CONFIG] telemetry.onboard_capacity_days = 7.0e13 days is the production of 1.008e16 batches of 600.0 s: the recorder capacity is counted in batches, fewer than 2$sup53",
     )
 
     telemetry = TelemetryCore.telemetry_settings(
@@ -2410,19 +2413,11 @@ end
     @test wrapped.msg ==
           "[CONFIG] physics.batch_size $times physics.sample_rate $times physics.segment_duration_sec = 9.223372036854776e18: a batch holds fewer than 2$(Char(0x2076))$(Char(0x00b3)) payload rows."
 
+    # The ground processing budget annotates a figure and is not placed on
+    # the clock: it has no bound of this kind.
     @test TelemetryCore.ground_settings(
-        set(valid_test_cfg(), "ground", "processing_latency_hours", 2.5e9),
-    ).processing_latency_hours == 2.5e9
-    refuse!(
         set(valid_test_cfg(), "ground", "processing_latency_hours", 2.6e9),
-        TelemetryCore.ground_settings,
-        grid("[CONFIG] ground.processing_latency_hours = 2.6e9 h", hours_bound),
-    )
-    refuse!(
-        set(valid_test_cfg(), "ground", "processing_latency_hours", Inf),
-        TelemetryCore.ground_settings,
-        "ground.processing_latency_hours must be finite",
-    )
+    ).processing_latency_hours == 2.6e9
 
     for key in ("alert_lookback_hours", "delivery_requirement_hours")
         settings = TelemetryCore.post_processing_settings(
