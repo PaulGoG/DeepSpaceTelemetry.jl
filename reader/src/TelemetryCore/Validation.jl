@@ -42,7 +42,7 @@ Errors:
     the origin is that of the run to come ([`configured_payload_origin`](@ref))
   - a gap in generation that the content clock of the emitter can reach
     (one that starts no later than one segment after the end of the
-    mission, or than the end of an earlier such gap) and whose end, taken
+    mission or after the end of an earlier such gap) and whose end, taken
     one segment later, lies 2⁶³ payload rows or more after the payload
     origin: the hole feed and the gap table record the row of that end
   - a mission span that rounds to 0 ms
@@ -441,7 +441,7 @@ function validate_config(cfg::AbstractDict)
         if ev.start_day >= mission_days && i in reached
             # A gap in generation at or after the end of the mission that
             # the content clock of the emitter can still reach.
-            @warn "[CONFIG] disruption.events[$i] starts on mission day $(ev.start_day), at or after the end of the mission ($(round(mission_days, digits=2)) days), within reach of the content clock of the emitter (one segment past that end, or the end of an earlier gap in generation): its gap may be opened and logged ahead of the mission clock."
+            @warn "[CONFIG] disruption.events[$i] starts on mission day $(ev.start_day), at or after the end of the mission ($(round(mission_days, digits=2)) days), within reach of the content clock of the emitter (one segment past that end, or past the end of an earlier gap in generation): its gap may be opened and logged ahead of the mission clock."
         elseif ev.start_day >= mission_days
             # Inclusive boundary: an event at the exact final instant is
             # never simulated either.

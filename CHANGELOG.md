@@ -98,7 +98,7 @@ configuration.
   Both are now estimated, and refused over their budgets.
 - A contact pass, a row of a contact-schedule CSV, a low-latency period or
   the period a marker triggers whose duration rounds to 0 ms (half a
-  millisecond, 1.39·10⁻⁷ h, or less) is refused by its key. It was taken as
+  millisecond, 1.388·10⁻⁷ h, or less) is refused by its key. It was taken as
   a window that opens and closes at one instant. The delay of a triggered
   period may still round to zero.
 - An external series in UTF-16 or UTF-32 is refused by the validation, under
@@ -143,7 +143,7 @@ configuration.
   sets its clock there, where the next gap may open in turn, also one that
   starts after the end of the mission; the hole feed and the gap table
   record the row of each end. A gap is in reach when it starts no later than
-  one segment after the end of the mission, or than the end of an earlier
+  one segment after the end of the mission or after the end of an earlier
   gap in reach. A gap of 2.4·10⁹ h at 1.1·10⁶ Hz passed the validation, and
   the run stopped at its start with an `InexactError`, its directory left
   with `RUN_ABORTED`, whether or not the gap could open. Below that count
@@ -151,7 +151,7 @@ configuration.
   row beyond 2⁵³ is exact to the last place of a Float64 (1024 rows near
   2⁶³). The warning that an event after the end of the mission never fires
   is not given for a gap in reach, which is announced as such.
-- A mission span that rounds to 0 ms (half a millisecond, 5.8·10⁻⁹ days, or
+- A mission span that rounds to 0 ms (half a millisecond, 5.78·10⁻⁹ days, or
   less) is refused by the validation. It passed, and the run stopped when
   its clock was made, with a `[CLOCK]` error, after its directory existed.
 - A `contacts.season_period_days` so short that the seasonal phase
@@ -180,7 +180,7 @@ configuration.
 ### Changed
 - Under the daily generator the validation warns of a
   `telemetry.session_duration_hours` that rounds to 0 s (half a second,
-  1.39·10⁻⁴ h, or less): the daily window then has no length on a date
+  1.388·10⁻⁴ h, or less): the daily window then has no length on a date
   where neither the seasonal extension nor an exception gives it one. The
   configuration is taken as before.
 - The call of `scripts/postprocessing/complete_run.jl` is judged by
