@@ -34,10 +34,13 @@ Errors:
     segment on, at most a quarter of a sample): the payload rows would
     leave the grid of the row tables; and one of 2⁵¹ samples or more, where
     one unit in the last place of the product is half a sample or more and
-    the test no longer tells an integer product
-  - `data_source = "external"` with a missing file, with a header that
-    names a column to be read more than once (padding and quotes apart), or
-    with an `external_data_columns` entry absent from its header
+    the test no longer tells an integer product; and a batch of 2⁶³ payload
+    rows or more (`batch_size` times the samples of a segment), which the
+    row count of a batch does not hold
+  - `data_source = "external"` with a missing file, with a file in UTF-16 or
+    UTF-32, with a header that names a column to be read more than once
+    (padding and quotes apart), or with an `external_data_columns` entry
+    absent from its header
   - the retired keys of `REMOVED_CONFIG_KEYS`, rejected with the
     replacement named
   - a value that is no array where the schema holds an array of tables
@@ -207,6 +210,12 @@ function validate_config(cfg::AbstractDict)
         config_error(
             "[CONFIG] physics.sample_rate × physics.segment_duration_sec = $n_samples is not an integer: a segment would hold $(round(Int, n_samples)) samples, and the payload rows would no longer lie at (r − 1) / sample_rate, as the row tables (masks/gaps.csv, holes.csv, label_spans.csv) and the payload_row stamps require. Choose values whose product is an integer.",
         )
+    # The rows of a batch are counted as an integer (`points_per_batch`):
+    # from 2⁶³ on the product of the two counts would wrap.
+    batch_rows = physics.batch_size * n_samples
+    batch_rows < 2.0^63 || config_error(
+        "[CONFIG] physics.batch_size × physics.sample_rate × physics.segment_duration_sec = $batch_rows: a batch holds fewer than 2⁶³ payload rows.",
+    )
     if physics.data_source == "external"
         ext_path =
             isabspath(physics.external_data_path) ? physics.external_data_path :

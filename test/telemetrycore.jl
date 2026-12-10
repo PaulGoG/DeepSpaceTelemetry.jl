@@ -1666,13 +1666,26 @@ end
     @test_throws "[CONFIG] The run would hold 8.64e19 samples" TelemetryCore.check_storage_limits(
         crowded(1.0e15),
     )
-    # A span of more segments than an integer holds.
-    @test_throws r"\[CONFIG\] The run would hold \S+ samples in \S+ segments, more than the storage estimate counts" TelemetryCore.check_storage_limits(
+    # A mission span beyond the millisecond grid is refused by its keys
+    # before the estimate counts anything.
+    @test_throws "[CONFIG] simulation.mission_wall_seconds × simulation.speed_up = 1.0e31 s of mission time is beyond the millisecond grid" TelemetryCore.check_storage_limits(
         crowded(4.0; speed_up = 1.0e30),
     )
+    # A span of more segments than the estimate counts lies within the grid:
+    # a mission of 9.0·10¹² s after an initial downtime of 10⁸ days, each
+    # below 2⁵³ ms, holds 1.764·10¹⁶ segments of 1 ms.
+    lengthy(rate) = begin
+        cfg = crowded(rate; speed_up = 9.0e11)
+        cfg["physics"]["segment_duration_sec"] = 0.001
+        cfg["simulation"]["initial_downtime_days"] = 1.0e8
+        cfg
+    end
+    @test_throws "[CONFIG] The run would hold 1.764e16 samples in 1.764e16 segments, more than the storage estimate counts" TelemetryCore.check_storage_limits(
+        lengthy(1000.0),
+    )
     # So for a run whose samples could be counted and whose segments cannot.
-    @test_throws r"\[CONFIG\] The run would hold \S+ samples in \S+ segments, more than the storage estimate counts" TelemetryCore.estimate_artifacts(
-        crowded(1.0e-20; speed_up = 1.0e30),
+    @test_throws "[CONFIG] The run would hold 1.764e15 samples in 1.764e16 segments, more than the storage estimate counts" TelemetryCore.estimate_artifacts(
+        lengthy(100.0),
     )
 end
 
@@ -2248,6 +2261,431 @@ end
         end
         withenv("DEEPSPACETELEMETRY_DATA" => joinpath(depot, "mine")) do
             @test TelemetryCore.default_data_root(root) == joinpath(depot, "mine")
+        end
+    end
+end
+
+@testset "Spans and counts bounded at their keys" begin
+    quiet(f) = with_logger(f, NullLogger())
+    set(cfg, section, key, value) = (get!(Dict{String,Any}, cfg, section)[key] = value; cfg)
+    function tick_cfg()
+        cfg = valid_test_cfg()
+        delete!(cfg["simulation"], "speed_up")
+        delete!(cfg["simulation"], "mission_wall_seconds")
+        cfg["simulation"]["mode"] = "tick"
+        cfg["simulation"]["mission_days"] = 1.0
+        return cfg
+    end
+    # The error of the whole validation, or `nothing`.
+    refusal(cfg) =
+        try
+            quiet(() -> TelemetryCore.validate_config(cfg))
+            nothing
+        catch e
+            e
+        end
+    # The error of a call, or `nothing`.
+    caught(f) =
+        try
+            f()
+            nothing
+        catch e
+            e
+        end
+
+    # Non-ASCII signs of the messages, from their code points: middle dot, multiplication sign, 2^53.
+    dot = Char(0x00b7)
+    times = Char(0x00d7)
+    sup53 = "$(Char(0x2075))$(Char(0x00b3))"
+    days_bound = "1.0$(dot)10$(Char(0x2078)) days"
+    seconds_bound = "9.0$(dot)10$(Char(0x00b9))$(Char(0x00b2)) s"
+    hours_bound = "2.5$(dot)10$(Char(0x2079)) h"
+    mib_bound = "8.6$(dot)10$(Char(0x2079)) MiB"
+    grid(subject, bound) =
+        subject * " is beyond the millisecond grid: a duration is below 2$sup53 ms ($bound)"
+
+    # Group A: spans beyond the millisecond grid, each refused value also by the validation.
+    refused = Dict{String,Any}[]
+    function refuse!(cfg, f, msg)
+        @test_throws msg f(cfg)
+        push!(refused, cfg)
+        return nothing
+    end
+
+    @test TelemetryCore.mission_days_setting(
+        set(tick_cfg(), "simulation", "mission_days", 1.0e8),
+    ) == 1.0e8
+    refuse!(
+        set(tick_cfg(), "simulation", "mission_days", 1.1e8),
+        TelemetryCore.mission_days_setting,
+        grid("[CONFIG] simulation.mission_days = 1.1e8 days", days_bound),
+    )
+
+    @test TelemetryCore.mission_wall_seconds(
+        set(valid_test_cfg(), "simulation", "mission_wall_seconds", 9.0e12),
+    ) == 9.0e12
+    refuse!(
+        set(valid_test_cfg(), "simulation", "mission_wall_seconds", 9.1e12),
+        TelemetryCore.mission_wall_seconds,
+        grid("[CONFIG] simulation.mission_wall_seconds = 9.1e12 s", seconds_bound),
+    )
+
+    @test TelemetryCore.mission_span_days(
+        set(valid_test_cfg(), "simulation", "mission_wall_seconds", 2.5e9),
+    ) == 2.5e9 * 3600.0 / 86_400.0
+    refuse!(
+        set(valid_test_cfg(), "simulation", "mission_wall_seconds", 2.6e9),
+        TelemetryCore.mission_span_days,
+        "[CONFIG] simulation.mission_wall_seconds $times simulation.speed_up = 9.36e12 s of mission time is beyond the millisecond grid: a mission spans less than 2$sup53 ms ($days_bound)",
+    )
+
+    @test TelemetryCore.simulation_settings(
+        set(valid_test_cfg(), "simulation", "initial_downtime_days", 1.0e8),
+    ).initial_downtime_days == 1.0e8
+    refuse!(
+        set(valid_test_cfg(), "simulation", "initial_downtime_days", 1.1e8),
+        TelemetryCore.simulation_settings,
+        grid("[CONFIG] simulation.initial_downtime_days = 1.1e8 days", days_bound),
+    )
+
+    capacity = TelemetryCore.onboard_capacity(
+        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 1.0e8),
+    )
+    @test capacity.days == 1.0e8
+    @test capacity.batches == 14_400_000_000
+    refuse!(
+        set(valid_test_cfg(), "telemetry", "onboard_capacity_days", 1.1e8),
+        TelemetryCore.onboard_capacity,
+        grid("[CONFIG] telemetry.onboard_capacity_days = 1.1e8 days", days_bound),
+    )
+
+    telemetry = TelemetryCore.telemetry_settings(
+        set(valid_test_cfg(), "telemetry", "range_million_km", 1.3e12),
+    )
+    @test isapprox(
+        telemetry.round_trip_light_time_sec,
+        2 * 1.3e12 * 1e9 / 299_792_458;
+        rtol = 1e-12,
+    )
+    far = set(valid_test_cfg(), "telemetry", "range_million_km", 1.4e12)
+    refuse!(
+        far,
+        TelemetryCore.telemetry_settings,
+        "[CONFIG] telemetry.range_million_km = 1.4e12 gives a round-trip light time of",
+    )
+    far_err = caught(() -> TelemetryCore.telemetry_settings(far))
+    @test occursin(
+        "s, beyond the millisecond grid: a delay is below 2$sup53 ms ($seconds_bound)",
+        far_err.msg,
+    )
+
+    function physics_cfg(r, s, b)
+        cfg = valid_test_cfg()
+        merge!(
+            cfg["physics"],
+            Dict{String,Any}(
+                "sample_rate" => r,
+                "segment_duration_sec" => s,
+                "batch_size" => b,
+            ),
+        )
+        return cfg
+    end
+    @test TelemetryCore.physics_settings(physics_cfg(1.0e-3, 1.0e9, 9000)).batch_size ==
+          9000
+    refuse!(
+        physics_cfg(1.0e-3, 1.0e9, 9008),
+        TelemetryCore.physics_settings,
+        "[CONFIG] physics.batch_size $times physics.segment_duration_sec = 9.008e12 s is beyond the millisecond grid: a batch spans less than 2$sup53 ms ($seconds_bound)",
+    )
+    # The rows of a batch are an integer product, judged by the validation
+    # after the sample grid: 2^40 samples per segment in batches of 2^23 - 1
+    # segments stay below 2^63 rows, and 2^23 segments reach it.
+    most = physics_cfg(2.0^40, 1.0, 2^23 - 1)
+    @test refusal(most) === nothing
+    @test TelemetryCore.points_per_batch(TelemetryCore.physics_settings(most)) ==
+          (2^23 - 1) * 2^40
+    wrapped = refusal(physics_cfg(2.0^40, 1.0, 2^23))
+    @test wrapped isa ArgumentError
+    @test wrapped.msg ==
+          "[CONFIG] physics.batch_size $times physics.sample_rate $times physics.segment_duration_sec = 9.223372036854776e18: a batch holds fewer than 2$(Char(0x2076))$(Char(0x00b3)) payload rows."
+
+    @test TelemetryCore.ground_settings(
+        set(valid_test_cfg(), "ground", "processing_latency_hours", 2.5e9),
+    ).processing_latency_hours == 2.5e9
+    refuse!(
+        set(valid_test_cfg(), "ground", "processing_latency_hours", 2.6e9),
+        TelemetryCore.ground_settings,
+        grid("[CONFIG] ground.processing_latency_hours = 2.6e9 h", hours_bound),
+    )
+    refuse!(
+        set(valid_test_cfg(), "ground", "processing_latency_hours", Inf),
+        TelemetryCore.ground_settings,
+        "ground.processing_latency_hours must be finite",
+    )
+
+    for key in ("alert_lookback_hours", "delivery_requirement_hours")
+        settings = TelemetryCore.post_processing_settings(
+            set(valid_test_cfg(), "post_processing", key, 2.5e9),
+        )
+        @test getproperty(settings, Symbol(key)) == 2.5e9
+        refuse!(
+            set(valid_test_cfg(), "post_processing", key, 2.6e9),
+            TelemetryCore.post_processing_settings,
+            grid("[CONFIG] post_processing.$key = 2.6e9 h", hours_bound),
+        )
+    end
+
+    function event_cfg(pairs...)
+        cfg = valid_test_cfg()
+        event = Dict{String,Any}("start_day" => 0.25, "duration_hours" => 2.0, pairs...)
+        cfg["disruption"] = Dict{String,Any}("events" => Any[event])
+        return cfg
+    end
+    result = TelemetryCore.disruption_event_settings(event_cfg("start_day" => 1.0e8))
+    @test only(result).start_day == 1.0e8
+    refuse!(
+        event_cfg("start_day" => 1.1e8),
+        TelemetryCore.disruption_event_settings,
+        grid("[CONFIG] disruption.events[1].start_day = 1.1e8 days", days_bound),
+    )
+    result = TelemetryCore.disruption_event_settings(event_cfg("duration_hours" => 2.5e9))
+    @test only(result).duration_hours == 2.5e9
+    refuse!(
+        event_cfg("duration_hours" => 2.6e9),
+        TelemetryCore.disruption_event_settings,
+        grid("[CONFIG] disruption.events[1].duration_hours = 2.6e9 h", hours_bound),
+    )
+    result = TelemetryCore.disruption_event_settings(event_cfg("recovery_hours" => 2.5e9))
+    @test only(result).recovery_hours == 2.5e9
+    refuse!(
+        event_cfg("recovery_hours" => 2.6e9),
+        TelemetryCore.disruption_event_settings,
+        grid("[CONFIG] disruption.events[1].recovery_hours = 2.6e9 h", hours_bound),
+    )
+    # The recovery is not read for a gap in generation.
+    result = TelemetryCore.disruption_event_settings(
+        event_cfg("affects" => "generation", "recovery_hours" => 2.6e9),
+    )
+    @test only(result).recovery_hours == 2.6e9
+    result = TelemetryCore.disruption_event_settings(
+        event_cfg("affects" => "generation", "recovery_hours" => Inf),
+    )
+    @test only(result).recovery_hours == Inf
+
+    grace = TelemetryCore.retention_settings(
+        set(valid_test_cfg(), "retention", "grace_hours", 2.5e9),
+    )
+    @test grace.grace == Millisecond(9_000_000_000_000_000)
+    refuse!(
+        set(valid_test_cfg(), "retention", "grace_hours", 2.6e9),
+        TelemetryCore.retention_settings,
+        grid("[CONFIG] retention.grace_hours = 2.6e9 h", hours_bound),
+    )
+    rotate = TelemetryCore.retention_settings(
+        set(valid_test_cfg(), "retention", "log_rotate_mb", 8.5e9),
+    )
+    @test rotate.log_rotate_bytes == 8_912_896_000_000_000
+    refuse!(
+        set(valid_test_cfg(), "retention", "log_rotate_mb", 9.0e9),
+        TelemetryCore.retention_settings,
+        "[CONFIG] retention.log_rotate_mb = 9.0e9 is beyond the size a log is counted to: below 2$sup53 bytes ($mib_bound)",
+    )
+
+    for cfg in refused
+        err = refusal(cfg)
+        @test err isa ArgumentError
+        @test startswith(err.msg, "[CONFIG]")
+    end
+
+    # Group B: integers beyond the range of Int.
+    @test TelemetryCore.checked_integer(Int128(typemax(Int)), "x") === typemax(Int)
+    @test TelemetryCore.checked_integer(Int128(typemin(Int)), "x") === typemin(Int)
+    @test_throws "[CONFIG] x = 9223372036854775808 is beyond the range of a 64-bit integer" TelemetryCore.checked_integer(
+        Int128(2)^63,
+        "x",
+    )
+    @test_throws "[CONFIG] x = -9223372036854775809 is beyond the range of a 64-bit integer" TelemetryCore.checked_integer(
+        -Int128(2)^63 - 1,
+        "x",
+    )
+    @test_throws "[CONFIG] x = 1180591620717411303424 is beyond the range of a 64-bit integer" TelemetryCore.checked_integer(
+        big(2)^70,
+        "x",
+    )
+
+    large = TOML.parse("v = 9223372036854775808")["v"]
+    @test large isa Integer && !(large isa Int)
+    for (section, key) in (
+        ("physics", "batch_size"),
+        ("simulation", "rng_seed"),
+        ("telemetry", "max_inflight_batches"),
+        ("supervision", "max_restarts"),
+        ("storage", "max_file_count"),
+        ("post_processing", "session_figures_max"),
+    )
+        err = refusal(set(valid_test_cfg(), section, key, large))
+        @test err isa ArgumentError
+        @test err.msg ==
+              "[CONFIG] $section.$key = 9223372036854775808 is beyond the range of a 64-bit integer."
+    end
+    retries_cfg = valid_test_cfg()
+    retries_cfg["packet_loss"] = Dict{String,Any}(
+        "enabled" => true,
+        "model" => "bernoulli",
+        "p_loss" => 0.1,
+        "max_retries" => large,
+    )
+    err = refusal(retries_cfg)
+    @test err isa ArgumentError
+    @test err.msg ==
+          "[CONFIG] packet_loss.max_retries = 9223372036854775808 is beyond the range of a 64-bit integer."
+    label_cfg = valid_test_cfg()
+    label_cfg["labels"] = Any[Dict{String,Any}(
+        "label" => "a",
+        "label_start_index" => 1,
+        "label_end_index" => large,
+    )]
+    err = refusal(label_cfg)
+    @test err isa ArgumentError
+    @test err.msg ==
+          "[CONFIG] labels[1].label_end_index = 9223372036854775808 is beyond the range of a 64-bit integer."
+    @test TelemetryCore.simulation_settings(
+        set(valid_test_cfg(), "simulation", "rng_seed", typemax(Int)),
+    ).rng_seed === typemax(Int)
+
+    # Group C: a duration that rounds to 0 ms (half a millisecond is 1.39e-7 h).
+    pass_cfg(h) = set(
+        valid_test_cfg(),
+        "contacts",
+        "passes",
+        Any[Dict{String,Any}("start" => "2035-01-01T08:00:00", "duration_hours" => h)],
+    )
+    @test_throws "[CONFIG] contacts.passes[1].duration_hours = 1.0e-7 h rounds to 0 ms: a duration is at least 1 ms on the millisecond grid" TelemetryCore.contacts_settings(
+        pass_cfg(1.0e-7),
+    )
+    w = only(TelemetryCore.contacts_settings(pass_cfg(1.5e-7)).passes)
+    @test w.stop - w.start == Millisecond(1)
+
+    period_cfg(h) = set(
+        valid_test_cfg(),
+        "contacts",
+        "low_latency_periods",
+        Any[Dict{String,Any}("start" => "2035-01-01T20:00:00", "duration_hours" => h)],
+    )
+    @test_throws "[CONFIG] contacts.low_latency_periods[1].duration_hours = 1.0e-7 h rounds to 0 ms" TelemetryCore.contacts_settings(
+        period_cfg(1.0e-7),
+    )
+    period = only(TelemetryCore.contacts_settings(period_cfg(1.5e-7)).low_latency_periods)
+    @test period.stop - period.start == Millisecond(1)
+
+    mktempdir() do dir
+        path = joinpath(dir, "schedule.csv")
+        write(path, "Start,DurationHours\n2035-01-01T08:00:00,1e-7\n")
+        cfg = set(valid_test_cfg(), "contacts", "schedule_csv", path)
+        @test_throws "[CONFIG] contacts.schedule_csv row 1 DurationHours = 1.0e-7 h rounds to 0 ms" TelemetryCore.contacts_settings(
+            cfg,
+        )
+        write(path, "Start,DurationHours\n2035-01-01T08:00:00,1.5e-7\n")
+        row = only(TelemetryCore.contacts_settings(cfg).passes)
+        @test row.stop - row.start == Millisecond(1)
+    end
+
+    markers(pairs...) = set(
+        valid_test_cfg(),
+        "events",
+        "markers",
+        Any[Dict{String,Any}("time" => "2035-01-01T07:00:00", "label" => "A", pairs...)],
+    )
+    @test_throws "[CONFIG] events.markers[1].low_latency_duration_hours = 1.0e-7 h rounds to 0 ms" TelemetryCore.event_marker_settings(
+        markers("low_latency_duration_hours" => 1.0e-7),
+    )
+    # No period is asked for at zero duration.
+    result =
+        TelemetryCore.event_marker_settings(markers("low_latency_duration_hours" => 0.0))
+    @test only(result).low_latency_duration_hours == 0.0
+    # A delay may round to zero.
+    delayed =
+        markers("low_latency_duration_hours" => 1.0, "low_latency_after_hours" => 1.0e-7)
+    marker_period = only(TelemetryCore.contacts_settings(delayed).low_latency_periods)
+    @test marker_period.start == DateTime(2035, 1, 1, 7)
+    @test marker_period.stop - marker_period.start == Millisecond(3_600_000)
+
+    # Group D: the storage estimate with counts near the integer range.
+    for r in (2^62, typemax(Int))
+        cfg = valid_test_cfg()
+        cfg["packet_loss"] = Dict{String,Any}(
+            "enabled" => true,
+            "model" => "bernoulli",
+            "p_loss" => 0.1,
+            "on_loss" => "retransmit",
+            "max_retries" => r,
+        )
+        est = quiet(() -> TelemetryCore.estimate_artifacts(cfg))
+        # At least one batch with r retry rows of at least one byte.
+        @test est.event_bytes > 2.0^62
+        # A loss probability of 0.1 to the power r + 1 is zero: every segment is delivered.
+        @test est.prunable_files == est.n_segments
+        @test_throws TelemetryCore.StorageBudgetError quiet(
+            () -> TelemetryCore.check_storage_limits(cfg),
+        )
+    end
+
+    cfg = tick_cfg()
+    cfg["simulation"]["mission_days"] = 20.0
+    merge!(
+        cfg["physics"],
+        Dict{String,Any}(
+            "sample_rate" => 1000.0,
+            "segment_duration_sec" => 0.001,
+            "batch_size" => 1,
+        ),
+    )
+    est = quiet(() -> TelemetryCore.estimate_artifacts(cfg))
+    @test est.n_batches == 1_728_000_000
+    # Four metrics rows per batch at least, one cell per row and batch; the product of the counts exceeds 2^63.
+    @test est.replay_ram_bytes >=
+          4 * 1.728e9^2 * Float64(TelemetryCore.STORAGE_CALIBRATION.bytes_replay_cell)
+    @test_throws "Post-processing replay RAM estimate" quiet(
+        () -> TelemetryCore.check_storage_limits(cfg),
+    )
+
+    # Group E: a series in UTF-16 or UTF-32 is refused, not read as garbage.
+    mktempdir() do dir
+        text = "Time,Amplitude\n0,5\n1,6\n"
+        path = joinpath(dir, "series.csv")
+        write(path, vcat(UInt8[0xef, 0xbb, 0xbf], Vector{UInt8}(text)))
+        @test TelemetryCore.csv_header(path) == ["Time", "Amplitude"]
+        encodings = (
+            vcat(UInt8[0xff, 0xfe], reinterpret(UInt8, htol.(transcode(UInt16, text)))),
+            vcat(UInt8[0xfe, 0xff], reinterpret(UInt8, hton.(transcode(UInt16, text)))),
+            collect(reinterpret(UInt8, htol.(transcode(UInt16, text)))),
+            vcat(
+                UInt8[0xff, 0xfe, 0x00, 0x00],
+                reinterpret(UInt8, htol.(UInt32.(collect(text)))),
+            ),
+        )
+        for bytes in encodings
+            write(path, bytes)
+            @test_throws ArgumentError TelemetryCore.csv_header(path)
+            @test_throws "not UTF-8 text" TelemetryCore.csv_header(path)
+            cfg = valid_test_cfg()
+            merge!(
+                cfg["physics"],
+                Dict{String,Any}(
+                    "data_source" => "external",
+                    "external_data_path" => path,
+                    "sample_rate" => 1.0,
+                    "segment_duration_sec" => 2.0,
+                ),
+            )
+            err = refusal(cfg)
+            @test err isa ArgumentError
+            @test startswith(
+                err.msg,
+                "[CONFIG] physics.external_data_path cannot be read ($path)",
+            )
+            @test occursin("not UTF-8 text", err.msg)
         end
     end
 end

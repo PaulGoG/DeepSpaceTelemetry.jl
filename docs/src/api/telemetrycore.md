@@ -31,6 +31,7 @@ DeepSpaceTelemetry.TelemetryCore.load_run_config
 DeepSpaceTelemetry.TelemetryCore.mask_timeline_path
 DeepSpaceTelemetry.TelemetryCore.read_mask_timeline
 DeepSpaceTelemetry.TelemetryCore.checked_number
+DeepSpaceTelemetry.TelemetryCore.checked_span
 DeepSpaceTelemetry.TelemetryCore.checked_integer
 DeepSpaceTelemetry.TelemetryCore.checked_string
 DeepSpaceTelemetry.TelemetryCore.checked_flag

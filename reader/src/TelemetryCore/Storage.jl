@@ -51,7 +51,8 @@ Parses the `[retention]` section into a [`RetentionPolicy`](@ref):
 `retention.grace_hours` converts to a `Millisecond` period at parse time,
 and `high_watermark_gb` defaults to 75 % of the storage budget and may not
 exceed it, since the custodian prunes only above the watermark.
-`grace_hours`, `high_watermark_gb` and `log_rotate_mb` are > 0.
+`grace_hours`, `high_watermark_gb` and `log_rotate_mb` are > 0; `grace_hours`
+lies below 2⁵³ ms and `log_rotate_mb` below 2⁵³ bytes.
 """
 function retention_settings(cfg::AbstractDict)
     ret = get(cfg, "retention", Dict{String,Any}())
@@ -81,6 +82,10 @@ function retention_settings(cfg::AbstractDict)
     end
     watermark_gb <= budget.max_gb || config_error(
         "[CONFIG] retention.high_watermark_gb = $watermark_gb exceeds the storage budget ($(budget.max_gb) GB): the custodian would prune only above the budget.",
+    )
+    checked_span(grace_hours, :h, "retention.grace_hours")
+    rotate_mb * 1024^2 < maxintfloat(Float64) || config_error(
+        "[CONFIG] retention.log_rotate_mb = $rotate_mb is beyond the size a log is counted to: below 2⁵³ bytes (8.6·10⁹ MiB).",
     )
     return RetentionPolicy(
         enabled,
@@ -181,8 +186,11 @@ function estimate_artifacts(cfg::AbstractDict)
     # tx: gen + tx per batch; rx worst case: `retries` retry rows + one
     # terminal (ingested | lost) + one potential pruned row; the declared-hole
     # feed adds at most one row per batch.
+    # In floating point: a count of retries near the end of the integer
+    # range would wrap the product of two integers.
     event_bytes =
-        (2 * n_batches + n_batches * (retries + 2) + n_batches) * cal("bytes_event_row")
+        (2.0 * n_batches + n_batches * (Float64(retries) + 2.0) + n_batches) *
+        cal("bytes_event_row")
     metrics_bytes = metrics_rows * cal("bytes_metrics_row")
 
     post_processing = post_processing_settings(cfg)
@@ -215,7 +223,10 @@ function estimate_artifacts(cfg::AbstractDict)
     # Post-processing replay RAM: the exact replay materializes one category
     # membership per (metrics row x batch); the GIF is a manual product and
     # is excluded, matching the plots policy above.
-    replay_ram_bytes = do_matrix ? metrics_rows * n_batches * cal("bytes_replay_cell") : 0.0
+    # The product of the two counts is taken in floating point: as integers
+    # it wraps from about 1.5e9 batches on.
+    replay_ram_bytes =
+        do_matrix ? Float64(metrics_rows) * n_batches * cal("bytes_replay_cell") : 0.0
     # Figure stage: every figure is released after saving, so the stage
     # holds one raster at a time plus the plot vertices of the mission
     # summary. These scale with the realized metrics rows: at most three per
@@ -263,7 +274,8 @@ function estimate_artifacts(cfg::AbstractDict)
     else
         loss.p_loss
     end
-    lost_fraction = loss.on_loss == "drop" ? p_eff : p_eff^(retries + 1)
+    # The exponent is widened: max_retries + 1 leaves `Int` at its largest value.
+    lost_fraction = loss.on_loss == "drop" ? p_eff : p_eff^(widen(retries) + 1)
     delivered_fraction = 1.0 - lost_fraction
 
     return (
