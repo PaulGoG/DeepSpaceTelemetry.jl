@@ -2484,6 +2484,24 @@ end
         "[CONFIG] disruption.events[2]: the end of the gap in generation",
     )
 
+    # A second gap from day 1.0 (86 400 s) over 2.5e9 h is out of reach alone,
+    # but the first gap, in reach from 1.728 s, ends 8.64e12 s after the epoch:
+    # the second starts before that end and is in reach. With the segment its
+    # end lies 9.000000086401e15 ms after the origin, 9.54e18 rows at
+    # 1.06e6 Hz, beyond 2^63, while the first stays at 9.16e18. Shortened to
+    # 1.0e-3 h (3.6 s), the first gap ends at 5.328 s, so the chain reaches up
+    # to 6.328 s and the mission up to 4.456 s: the second gap is out of reach
+    # and the configuration is accepted.
+    err = refusal(gapped(1.06e6; further = ((1.0, 2.5e9),)))
+    @test err isa ArgumentError
+    @test startswith(
+        err.msg,
+        "[CONFIG] disruption.events[2]: the end of the gap in generation",
+    )
+    cfg = gapped(1.06e6; further = ((1.0, 2.5e9),))
+    cfg["disruption"]["events"][1]["duration_hours"] = 1.0e-3
+    @test refusal(cfg) === nothing
+
     # 1.0e8 days of downtime put the origin 8.64e15 ms before the epoch; the
     # end of the gap and the segment lie 1.728e16 ms + 2728 ms after it, and
     # 2^63 rows are reached at 5.3376e5 Hz.
