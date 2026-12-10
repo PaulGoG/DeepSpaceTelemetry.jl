@@ -90,6 +90,85 @@
     end
 end
 
+@testset "Alert latency over a look-back far beyond the record" begin
+    # Four archive batches and two live ones of 3 min each; the table ends
+    # where the windows of the last alert stop reaching new batches.
+    mktempdir() do dir
+        t0 = DateTime(2035, 1, 1, 6)
+        D = Minute(3) # 3 segments x 60 s
+        open(joinpath(dir, "config_snapshot.toml"), "w") do io
+            write(
+                io,
+                """
+                [simulation]
+                speed_up = 60.0
+                start_sim_time = "2035-01-01T06:00:00"
+                mission_wall_seconds = 60.0
+                [physics]
+                data_source = "synthetic"
+                sample_rate = 4.0
+                segment_duration_sec = 60.0
+                batch_size = 3
+                """,
+            )
+        end
+        epochs = Dict(
+            "ARCH_batch_1" => t0 - 4D,
+            "ARCH_batch_2" => t0 - 3D,
+            "ARCH_batch_3" => t0 - 2D,
+            "ARCH_batch_4" => t0 - D,
+            "LIVE_batch_5" => t0,
+            "LIVE_batch_6" => t0 + D,
+        )
+        for (name, epoch) in epochs
+            bdir = mkpath(joinpath(dir, "ground", name))
+            write(
+                joinpath(bdir, "metadata.json"),
+                """{"batch_id":$(TelemetryCore.batch_id(name)),"segment_count":3,"created_at":"$(epoch + D)","content_epoch":"$epoch"}""",
+            )
+            TelemetryCore.log_tx_event(dir, epoch + D, name, "gen")
+        end
+        completions = [
+            ("LIVE_batch_5", t0 + Minute(4)),
+            ("ARCH_batch_4", t0 + Minute(5)),
+            ("ARCH_batch_3", t0 + Minute(6)),
+            ("LIVE_batch_6", t0 + Minute(7)),
+            ("ARCH_batch_2", t0 + Minute(8)),
+            ("ARCH_batch_1", t0 + Minute(9)),
+        ]
+        for (name, t) in completions
+            TelemetryCore.log_rx_event(dir, t, name, "ingested", 0)
+        end
+
+        full = Metrology.alert_latency_table(dir; lookback_hours = 0.3)
+        @test isapprox(
+            full.Lookback_Hours,
+            [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3];
+            rtol = 1e-12,
+        )
+        @test full.N_Alerts == [2, 2, 2, 2, 2, 2, 1]
+        @test isapprox(
+            full.LIFO_Median_Hours,
+            [1.0, 1.0, 1.5, 2.0, 3.0, 4.0, 3.0] ./ 60;
+            rtol = 1e-12,
+        )
+        @test isapprox(
+            full.FIFO_Median_Hours,
+            [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 3.0] ./ 60;
+            rtol = 1e-12,
+        )
+        # A look-back beyond the record adds no row and changes none.
+        far = Metrology.alert_latency_table(dir; lookback_hours = 1.0e5)
+        @test isequal(far, full)
+        # The work follows the record, not the look-back asked: the grid of
+        # 1e5 h holds two million steps of 3 min, the record seven.
+        allocated(h) = @allocated Metrology.alert_latency_table(dir; lookback_hours = h)
+        allocated(0.3)
+        allocated(1.0e5)
+        @test allocated(1.0e5) <= 2 * allocated(0.3)
+    end
+end
+
 @testset "Kaplan–Meier quantiles" begin
     q = Metrology.km_quantile
     # Complete data: Ŝ falls by 1/4 at each of 1, 2, 3, 4.
